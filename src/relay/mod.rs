@@ -70,7 +70,8 @@ pub use self::delivery::observability::{
 /// cutover feature: without it no embedding host can name this path.
 #[cfg(feature = "experimental-public-send")]
 pub use self::dispatch::{
-    DispatchWiring, LookOperation, SendOperation, dispatch_look, dispatch_send,
+    DispatchWiring, LookOperation, RawwOperation, SendOperation,
+    dispatch_look, dispatch_raww, dispatch_send,
 };
 pub use self::drain::{
     ConnectionDrainCoordinator, ConnectionDrainReport, ConnectionWorkerSlot,
