@@ -16,7 +16,7 @@ use uuid::Uuid;
 use super::catalog::BundleCatalog;
 #[cfg(feature = "experimental-public-send")]
 use super::configuration::PeerConfiguration;
-use super::identity::{PrincipalType, classify_principal_id};
+use super::identity::{PrincipalType, bare_session_id, classify_principal_id};
 use super::peer_connection::PeerConnectionManager;
 use super::runtime::{RelayRuntime, VerifiedPrincipal, check_context};
 #[cfg(feature = "experimental-public-send")]
@@ -76,6 +76,35 @@ pub struct RawwOperation {
     /// Suppress the trailing Enter after dispatch.
     pub no_enter: bool,
     /// Explicit default namespace for a bare target session.
+    pub operation_bundle: Option<String>,
+}
+
+/// Which bundle a public list enumerates: the relay-wide registry or
+/// one configured bundle by name.
+#[derive(Clone, Debug)]
+#[cfg(feature = "experimental-public-send")]
+enum ListEnumerate {
+    Global,
+    Bundle(String),
+}
+
+/// Typed list operation for public dispatch: which bundle to enumerate
+/// and the explicit operation-bundle parameter selecting the default
+/// bundle. The requester is the verified context itself, never a wire
+/// field; relay ingress stays on the socket path.
+///
+/// Bundle identifiers are already fully qualified (they cannot carry a
+/// namespace suffix), so the operation bundle does not fuse names the
+/// way it does for session targets: it selects the default bundle to
+/// enumerate when `enumerate_bundle` is absent. `"GLOBAL"` selects the
+/// relay-wide registry in either position.
+#[derive(Clone, Debug)]
+#[cfg(feature = "experimental-public-send")]
+pub struct ListOperation {
+    /// Bundle to enumerate; absent means the operation bundle, then the
+    /// requester's home bundle.
+    pub enumerate_bundle: Option<String>,
+    /// Default bundle to enumerate when `enumerate_bundle` is absent.
     pub operation_bundle: Option<String>,
 }
 
@@ -573,6 +602,260 @@ pub fn dispatch_raww(
         Ok(value) => value,
         Err(error) => super::RelayResponse::Error { error },
     }
+}
+
+/// Public list dispatch: verifies the caller's context, resolves which
+/// bundle to enumerate, and routes through the shared authorize spine.
+/// Available only under the `experimental-public-send` cutover feature;
+/// without it this symbol does not exist and no embedding host can
+/// reach the path.
+///
+/// The dispatch bundle is the requester's home bundle — or, for a
+/// relay-wide requester with no home bundle, the enumerated bundle,
+/// where its controls resolve — mirroring the socket framing adapter.
+/// Enumerating `GLOBAL` reads the relay-wide registry instead of a
+/// bundle catalog entry.
+#[cfg(feature = "experimental-public-send")]
+pub fn dispatch_list(
+    runtime: &RelayRuntime,
+    context: &VerifiedPrincipal,
+    wiring: &DispatchWiring,
+    operation: ListOperation,
+) -> super::RelayResponse {
+    use super::constants::GLOBAL_NAMESPACE;
+    use super::errors::map_config;
+
+    // Brand check first: the wiring's delivery must be this runtime's own.
+    // A wiring built for another domain — or a stale one from before a
+    // domain regeneration — is refused before any context check, routing,
+    // or admission work. There is deliberately no fallback pair.
+    if !std::sync::Arc::ptr_eq(runtime.delivery_context(), &wiring.delivery) {
+        return super::RelayResponse::Error {
+            error: crate::relay::relay_error(
+                "validation_wiring_runtime_mismatch",
+                "dispatch wiring was not built for this runtime",
+                None,
+            ),
+        };
+    }
+    if let Err(error) = check_context(runtime, context) {
+        return super::RelayResponse::Error { error };
+    }
+    if classify_principal_id(context.principal_id())
+        == Some(PrincipalType::Relay)
+    {
+        return super::RelayResponse::Error {
+            error: crate::relay::relay_error(
+                "validation_invalid_arguments",
+                "relay-ingress dispatch stays on the socket transport",
+                None,
+            ),
+        };
+    }
+    let home_namespace = context.home_namespace().to_string();
+    // Resolve the enumerate selector before any bundle work. Bundle
+    // identifiers are already fully qualified; the operation bundle
+    // selects the default bundle when no explicit target is given.
+    let enumerate = match resolve_list_enumerate(
+        operation.enumerate_bundle.as_deref(),
+        operation.operation_bundle.as_deref(),
+        home_namespace.as_str(),
+    ) {
+        Ok(enumerate) => enumerate,
+        Err(error) => return super::RelayResponse::Error { error },
+    };
+    if matches!(enumerate, ListEnumerate::Global) {
+        // The public GLOBAL branch is gated: relay-wide registry
+        // visibility requires the requester's list control to reach
+        // the `all` tier in their home policy (bundle members) or
+        // their operator policy (relay-wide principals). A valid
+        // credential alone grants nothing, and no target bundle's
+        // policy is ever borrowed. This closes the zero-auth global
+        // list bypass the socket path retains.
+        let list_reaches_all =
+            match super::authorization::requester_list_reaches_all(
+                runtime.configuration_roots(),
+                context.principal_id(),
+            ) {
+                Ok(reaches) => reaches,
+                Err(error) => return super::RelayResponse::Error { error },
+            };
+        if !list_reaches_all {
+            return super::RelayResponse::Error {
+                error: crate::relay::relay_error(
+                    "authorization_forbidden",
+                    "request denied by authorization policy",
+                    Some(serde_json::json!({
+                        "capability": "list.read",
+                        "requester_session": context.principal_id(),
+                        "namespace": "GLOBAL",
+                        "reason": "policy scope does not permit relay-wide list access (requires all)",
+                    })),
+                ),
+            };
+        }
+        return super::handlers::handle_global_list(
+            runtime.delivery_context(),
+        );
+    }
+    let ListEnumerate::Bundle(enumerate_name) = enumerate else {
+        return super::RelayResponse::Error {
+            error: crate::relay::relay_error(
+                "internal_unexpected_failure",
+                "list enumerate resolution produced no bundle",
+                None,
+            ),
+        };
+    };
+    // The dispatch bundle is the requester's home bundle; a relay-wide
+    // requester has none, so its controls resolve in the enumerated
+    // bundle — the same split the socket framing adapter applies.
+    let dispatch_name = if home_namespace == GLOBAL_NAMESPACE {
+        enumerate_name.clone()
+    } else {
+        home_namespace.clone()
+    };
+    let dispatch_paths = match wiring.catalog.lookup(dispatch_name.as_str()) {
+        Some(paths) => paths,
+        None => {
+            return super::RelayResponse::Error {
+                error: crate::relay::relay_error(
+                    "validation_unknown_bundle",
+                    "request target bundle is not configured on this relay",
+                    Some(serde_json::json!({
+                        "bundle_name": dispatch_name,
+                    })),
+                ),
+            };
+        },
+    };
+    let enumerate_paths = match wiring.catalog.lookup(enumerate_name.as_str())
+    {
+        Some(paths) => paths,
+        None => {
+            return super::RelayResponse::Error {
+                error: crate::relay::relay_error(
+                    "validation_unknown_bundle",
+                    "request target bundle is not configured on this relay",
+                    Some(serde_json::json!({
+                        "bundle_name": enumerate_name,
+                    })),
+                ),
+            };
+        },
+    };
+    let configuration_roots = runtime.configuration_roots();
+    let dispatch_bundle =
+        match crate::configuration::load_bundle_configuration(
+            configuration_roots,
+            dispatch_paths.bundle_name.as_str(),
+        )
+        .map_err(map_config)
+        {
+            Ok(bundle) => bundle,
+            Err(error) => return super::RelayResponse::Error { error },
+        };
+    let dispatch_authorization =
+        match super::authorization::load_authorization_context(
+            configuration_roots,
+            Some(&dispatch_bundle),
+        ) {
+            Ok(authorization) => authorization,
+            Err(error) => return super::RelayResponse::Error { error },
+        };
+    let enumerate_bundle =
+        match crate::configuration::load_bundle_configuration(
+            configuration_roots,
+            enumerate_paths.bundle_name.as_str(),
+        )
+        .map_err(map_config)
+        {
+            Ok(bundle) => bundle,
+            Err(error) => return super::RelayResponse::Error { error },
+        };
+    // The spine resolves the sender in the dispatch bundle from the
+    // bare session id, qualifying it there; the verified principal id
+    // is already namespaced, so strip the home suffix first. Relay-wide
+    // requesters keep their canonical "@GLOBAL" qualification, matching
+    // the users.toml-declared UI session ids the socket path resolves.
+    // The direct handler argument carries that id, exactly as the
+    // socket framing adapter delivers it (handle_list_routed takes its
+    // pieces directly rather than a request enum).
+    let requester_session =
+        bare_session_id(context.principal_id(), home_namespace.as_str());
+    match super::handlers::handle_list_routed(
+        runtime.delivery_context(),
+        &dispatch_bundle,
+        &dispatch_authorization,
+        &enumerate_bundle,
+        enumerate_paths.runtime_directory.as_path(),
+        Some(requester_session),
+    ) {
+        Ok(value) => value,
+        Err(error) => super::RelayResponse::Error { error },
+    }
+}
+
+/// Resolves a public list enumerate selector to the relay-wide registry
+/// or one configured bundle. Blank selectors are refused with the
+/// field-naming error; `GLOBAL` selects the registry in either
+/// position; anything carrying a namespace or relay separator is not a
+/// bundle identifier and is refused; reserved namespaces stay
+/// unselectable.
+#[cfg(feature = "experimental-public-send")]
+fn resolve_list_enumerate(
+    enumerate_bundle: Option<&str>,
+    operation_bundle: Option<&str>,
+    home_namespace: &str,
+) -> Result<ListEnumerate, super::RelayError> {
+    use super::constants::GLOBAL_NAMESPACE;
+
+    let selected = match enumerate_bundle {
+        Some(name) => Some(name),
+        None => operation_bundle,
+    };
+    let Some(name) = selected else {
+        if home_namespace == GLOBAL_NAMESPACE {
+            return Err(crate::relay::relay_error(
+                "validation_missing_routing_namespace",
+                "stream request from a relay-wide principal requires an explicit routing namespace",
+                None,
+            ));
+        }
+        return Ok(ListEnumerate::Bundle(home_namespace.to_string()));
+    };
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err(crate::relay::relay_error(
+            "validation_invalid_params",
+            "enumerate_bundle must be non-empty",
+            Some(serde_json::json!({
+                "field": "enumerate_bundle",
+            })),
+        ));
+    }
+    if trimmed == GLOBAL_NAMESPACE {
+        return Ok(ListEnumerate::Global);
+    }
+    if trimmed.contains('@') || trimmed.contains('!') {
+        return Err(crate::relay::relay_error(
+            "validation_invalid_params",
+            "enumerate_bundle names a bundle, not a session target",
+            Some(serde_json::json!({
+                "field": "enumerate_bundle",
+            })),
+        ));
+    }
+    if trimmed == "EXTERNAL" || trimmed == "RELAY" {
+        return Err(crate::relay::relay_error(
+            "validation_unsupported_namespace",
+            "namespace is reserved for relay-internal routing and cannot be selected by a client",
+            Some(serde_json::json!({
+                "namespace": trimmed,
+            })),
+        ));
+    }
+    Ok(ListEnumerate::Bundle(trimmed.to_string()))
 }
 
 #[cfg(all(test, feature = "experimental-public-send"))]
