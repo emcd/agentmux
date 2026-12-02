@@ -25,6 +25,10 @@ a later one.
 - `default-bundle` (optional): the bundle the TUI browses by default.
 - `bindings` (optional): the operator's key bindings, whose contents the
   `tui-binding-configuration` capability governs.
+- `theme` (optional): the named built-in TUI theme (`default`,
+  `contrast`). Unknown or blank names are refused at TUI launch and by
+  pre-flight validation, with the built-ins listed; readers of neighboring
+  keys (one-shot commands, default-bundle resolution) ignore it.
 
 `default-bundle` is a `ui.toml` key; `users.toml` remains the identity and
 policy file and does not carry it.
@@ -90,3 +94,17 @@ inspecting a copy that is being shadowed.
 - **THEN** the reported path is the copy in effect rather than any copy it
   shadows
 
+
+#### Scenario: Unknown theme name is refused with the built-ins listed
+
+- **WHEN** `ui.toml` names a theme that is no built-in (or a blank one)
+- **AND** the consumer is TUI launch or pre-flight validation
+- **THEN** loading fails with a structured error naming the built-ins
+
+#### Scenario: One-shot commands ignore the theme key
+
+- **WHEN** `ui.toml` names an unknown theme
+- **AND** the reader only consumes neighboring keys (default bundle,
+  bindings, session identity for a one-shot send, list, or bundle command)
+- **THEN** the read succeeds; theme validation applies at TUI launch and
+  pre-flight only

@@ -34,10 +34,12 @@ purely for reads, never for writes.
     composed here rather than seeded into `AppState`, because the state
     layer does not depend on the action layer and reversing that for
     one string would be a poor trade; it renders as the footer's
-    empty-status fallback. Its one inline `#[cfg(test)]` test is the
+    empty-status fallback. Its inline `#[cfg(test)]` tests are the
     documented exception, on the same grounds as the overlay
-    renderers, and reads its expected chords from the table rather
-    than from the functions that compose the footer.
+    renderers: one reads its expected chords from the table rather
+    than from the functions that compose the footer, and a second
+    pins the header/footer colors per theme through the roles rather
+    than the literals the table replaced.
 - `communication.rs`
   - `render_communication_mode`, the chat history pane, the compose
     pane (`To` + `Message`), and the per-session `Recipient` rendering

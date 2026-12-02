@@ -9,3 +9,7 @@
 # falls back to the first available bundle (or an empty browsing context), while
 # `agentmux send` requires an explicit `--bundle`.
 # default-bundle = "example"
+
+# The TUI theme: a named built-in (`default`, `contrast`). Omit for the
+# default look. Unknown names fail at TUI launch and pre-flight validation.
+# theme = "default"

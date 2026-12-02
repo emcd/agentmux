@@ -2,11 +2,12 @@
 
 use crate::configuration::{
     ConfigurationError, ConfigurationRoots, TuiConfiguration, load_policy_ids,
-    load_tui_configuration, load_ui_configuration,
+    load_tui_configuration, load_ui_configuration, ui_configuration_path,
+    validated_ui_theme,
 };
 
 use super::error::RuntimeError;
-use crate::tui::BindingConfiguration;
+use crate::tui::{BindingConfiguration, Theme};
 
 const GLOBAL_SESSION_SUFFIX: &str = "@GLOBAL";
 
@@ -163,6 +164,36 @@ pub fn load_ui_binding_configuration(
             map_configuration_error(source, "load UI configuration")
         })?
         .and_then(|configuration| configuration.bindings))
+}
+
+/// Loads the operator's `ui.toml` theme selection as a resolved theme.
+///
+/// A sibling of [`load_ui_binding_configuration`]: the loader refuses unknown
+/// names, so a missing file or no `theme` key resolves to the default theme
+/// and only a validated name reaches the resolver.
+///
+/// # Errors
+///
+/// Returns `RuntimeError` when `ui.toml` is malformed, or (unreachably, if
+/// the loader did its job) when the configured name denotes no built-in.
+pub fn load_ui_theme(
+    configuration_roots: &ConfigurationRoots,
+) -> Result<Theme, RuntimeError> {
+    let name = load_ui_configuration(configuration_roots)
+        .map_err(|source| {
+            map_configuration_error(source, "load UI configuration")
+        })?
+        .and_then(|configuration| configuration.theme);
+    let Some(name) = name else {
+        return Ok(Theme::default());
+    };
+    let path =
+        ui_configuration_path(configuration_roots).map_err(|source| {
+            map_configuration_error(source, "load UI configuration")
+        })?;
+    validated_ui_theme(&path, name.as_str()).map_err(|source| {
+        map_configuration_error(source, "load UI configuration")
+    })
 }
 
 fn resolve_bundle_name(

@@ -1,13 +1,13 @@
 use ratatui::{
     Frame,
     layout::{Constraint, Direction, Layout},
-    style::{Color, Style},
     text::{Line, Span},
     widgets::{Block, Borders, Clear, List, ListItem, Paragraph, Wrap},
 };
 
 use super::super::super::state::AppState;
 use super::super::geometry::centered_rect;
+use crate::tui::Role;
 
 pub(in crate::tui::render) fn render_events_overlay(
     frame: &mut Frame,
@@ -43,7 +43,7 @@ pub(in crate::tui::render) fn render_events_overlay(
                 .borders(Borders::ALL)
                 .title("Pending Choices"),
         )
-        .highlight_style(Style::default().bg(Color::Blue).fg(Color::White));
+        .highlight_style(state.theme.style(Role::Selection));
     frame.render_stateful_widget(
         pending_list,
         sections[0],

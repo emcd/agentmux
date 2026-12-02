@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use crossterm::event::{KeyCode, KeyModifiers};
 
 use agentmux::tui::{
-    Action, BindingContext, TuiLaunchOptions, default_binding,
+    Action, BindingContext, Theme, TuiLaunchOptions, default_binding,
     workbench::{Workbench, WorkbenchField, WorkbenchPickerColumn},
 };
 
@@ -21,6 +21,7 @@ fn binding_workbench() -> Workbench {
         look_lines: None,
         available_bundles: vec!["agentmux".to_string()],
         bindings: None,
+        theme: Theme::default(),
     })
 }
 

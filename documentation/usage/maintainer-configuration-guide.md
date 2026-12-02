@@ -367,12 +367,16 @@ The starter template ships one entry: `user@GLOBAL` mapped to the
 
 Read-only operational defaults for the interactive surfaces (TUI,
 CLI), kept separate from `users.toml`. The starter template is a fully
-commented all-defaults file with one optional key:
+commented all-defaults file with two optional keys:
 
 - `default-bundle` — the bundle the TUI browses by default, and the
   bundle one-shot `agentmux send` uses when `--bundle` is omitted.
   When unset, the TUI falls back to the first available bundle while
   `agentmux send` requires an explicit `--bundle`.
+- `theme` — the named built-in TUI theme (`default`, `contrast`).
+  Omit for the default look. An unknown or blank name fails at TUI
+  launch and at `agentmux check configuration` with the built-ins
+  listed; other `ui.toml` readers ignore the key.
 
 A missing `ui.toml` resolves to no configured defaults. This file is
 read-only: Agentmux never writes to it.
@@ -635,6 +639,9 @@ policy = 'operator'
 ```toml
 # All defaults. Uncomment to set a default bundle.
 # default-bundle = 'work'
+
+# Uncomment to select a built-in TUI theme.
+# theme = 'default'
 ```
 
 ### `relay.toml`

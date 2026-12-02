@@ -1,7 +1,7 @@
 use ratatui::{
     Frame,
     layout::Rect,
-    style::{Color, Modifier, Style},
+    style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Paragraph, Wrap},
 };
@@ -12,6 +12,7 @@ use super::geometry::{
     compose_titled_block, split_workbench_rows, workbench_titled_block,
     wrap_text,
 };
+use crate::tui::Role;
 
 pub(super) fn render_communication_mode(
     frame: &mut Frame,
@@ -27,7 +28,7 @@ fn render_compose(frame: &mut Frame, area: Rect, state: &AppState) {
     let block = compose_titled_block("  Compose  ");
     let inner = block.inner(area);
     let to_style = if state.focus == super::super::state::FocusField::To {
-        Style::default().fg(Color::Yellow)
+        state.theme.style(Role::Attention)
     } else {
         Style::default()
     };
@@ -96,7 +97,7 @@ fn build_chat_history_lines(
         if index > 0 {
             lines.push(Line::raw(""));
         }
-        let (label_text, label_color) = match entry.direction {
+        let (label_text, label_style) = match entry.direction {
             ChatHistoryDirection::Outgoing => (
                 format!(
                     "you -> {}",
@@ -105,7 +106,7 @@ fn build_chat_history_lines(
                         &state.recipients
                     )
                 ),
-                Color::Green,
+                state.theme.style(Role::User),
             ),
             ChatHistoryDirection::Incoming => (
                 format!(
@@ -115,12 +116,10 @@ fn build_chat_history_lines(
                         &state.recipients
                     )
                 ),
-                Color::Cyan,
+                state.theme.style(Role::Agent),
             ),
         };
-        let label_style = Style::default()
-            .fg(label_color)
-            .add_modifier(Modifier::BOLD);
+        let label_style = label_style.add_modifier(Modifier::BOLD);
         for wrapped in wrap_text(label_text.as_str(), label_width) {
             lines.push(Line::from(Span::styled(wrapped, label_style)));
         }

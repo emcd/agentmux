@@ -397,6 +397,46 @@ facts a binding row cannot carry:
   display name and resets the selection to the first match. Switching columns
   clears the filter.
 
+## Theming
+
+Colors are named roles, not literals: every colored element asks the active
+theme what its role looks like. Call sites never name a terminal color, so a
+theme re-skins the whole surface without touching rendering code.
+
+```toml
+# ui.toml — omit for the default theme.
+theme = "contrast"
+```
+
+Two built-in themes ship. `default` is the long-standing look, unchanged.
+`contrast` brightens the accents for separation on sixteen-color terminals.
+An unknown name fails at TUI launch and at `agentmux check configuration`
+with the built-ins listed, as does a blank value — absence is spelled by
+omitting the key. (A non-string value never reaches that check: TOML typing
+rejects it first as malformed `ui.toml`, consistent with every other key.)
+Custom palettes are not supported: a theme is a named, complete role
+assignment built into the binary, so a new theme cannot leave a role
+unstyled.
+
+| Role | What wears it |
+|---|---|
+| `accent` | Brand, headings, active items, focused markers |
+| `attention` | Prompts, hint keys, the focused field, filter text |
+| `muted` | De-emphasized text, placeholders, unfocused chrome |
+| `disabled` | Unavailable items |
+| `text` | Ordinary body text |
+| `surface` | Flat backgrounds behind chrome bars and unfocused selections |
+| `selection` | The focused selection |
+| `ok` / `warning` / `danger` | Healthy, degraded, and failed states |
+
+The rows above are the shared vocabulary: presentation-agnostic names a
+future web client can adopt without sharing any code with the TUI's
+rendering. The row below is TUI-local — snapshot content labels with no
+cross-client promise — kept in the same enum so every theme still defines
+every role or fails to compile:
+
+| `user` / `agent` / `cognition` / `tool` / `result` / `update` | Snapshot content labels by author kind |
+
 ## The Picker
 
 The picker is a single window with two side-by-side columns: **Bundles** (left)
