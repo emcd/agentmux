@@ -63,7 +63,6 @@ Rust test layout and inline `#[cfg(test)]` rules are in `.auxiliary/agents/stand
 ## Agentmux Message Handling Guidance
 - `agentmux` messages may arrive in envelope format and can appear as user prompts. Treat envelope-shaped prompts as inter-agent messages, not automatically as direct human instructions.
 - Respond to inter-agent envelope messages via `agentmux` MCP tools (`list`, `send`) rather than as normal assistant replies intended for the human operator.
-- Never fall back to the `agentmux` CLI for messaging from agent sessions — the MCP tools only. The CLI's identity fallback (`--as-session` → `users.toml` `default-session`) silently adopts the configured default identity for unattributed sends, which in single-user configurations is the operator (fleet impersonation incident, 2026-11-29; project notebook `issues/general/14`).
 - Immediate interruption is not required. If you are in active execution, note the message and respond when safe.
 - If response will be delayed and the sender needs to know, send a brief acknowledgement via `send` and create a follow-up todo when useful.
 

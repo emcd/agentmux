@@ -18,6 +18,20 @@ and coordinate work across multiple clones with clear contracts.
 - OpenSpec for contract-first design and change tracking
 - MCP-based tooling for coordination and documentation workflows
 
+## Constraints
+
+- Agent sessions use the `agentmux` MCP tools for messaging, never the
+  `agentmux` CLI: the CLI's identity fallback (`--as-session` → `users.toml`
+  `default-session`) silently adopts the configured default identity for
+  unattributed sends, which in single-user configurations is the operator
+  (fleet impersonation incident, 2026-11-29; project notebook
+  `issues/general/14`).
+- Design-decision records live in `documentation/decisions/` (closed questions
+  and the reasoning that closed them, kept out of specifications so they stay
+  lean); design rationale otherwise belongs in subsystem `README.md` files and
+  OpenSpec specs. The decisions folder is grandfathered pending the Nbspec
+  rollout.
+
 ## Additional Context
 
 - Architecture and Design: `src/**/README.md` (subsystem-specific)
