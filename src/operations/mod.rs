@@ -22,6 +22,8 @@ pub mod inputs;
 pub mod look;
 pub mod outputs;
 #[cfg(feature = "experimental-public-send")]
+pub mod raww;
+#[cfg(feature = "experimental-public-send")]
 pub mod send;
 
 pub use self::error::OperationError;
@@ -39,5 +41,7 @@ pub use self::outputs::{
     ListPrincipalsOutput, ListRelaysOutput, LookOutput, NewPeerOutput,
     RawwOutput, SendOutput,
 };
+#[cfg(feature = "experimental-public-send")]
+pub use self::raww::RawwTool;
 #[cfg(feature = "experimental-public-send")]
 pub use self::send::SendTool;
