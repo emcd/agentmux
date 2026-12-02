@@ -512,16 +512,22 @@ fn reload_bundle(
     fingerprint: [u8; 32],
     state: &mut ReconcileState,
 ) {
-    let evicted_session_count = evict_streams_for_bundle(
-        delivery,
-        bundle_name,
-        &bundle_reloaded_response(bundle_name),
-    );
+    // Resolve and publish the catalog transition (epoch bump plus entry
+    // replacement under one write guard) BEFORE sweeping: the sweep then
+    // evicts every waiter published so far, and any waiter published after
+    // the sweep still carries the outgoing epoch, so first-request admission
+    // refuses the old binding. Sweeping first would admit a buffered request
+    // read between the sweep and the bump.
     let paths = match BundleRuntimePaths::resolve(state_root, bundle_name) {
         Ok(paths) => paths,
         Err(source) => {
-            catalog.remove(bundle_name);
+            catalog.abort_reload_transition(bundle_name);
             state.fingerprints.remove(bundle_name);
+            evict_streams_for_bundle(
+                delivery,
+                bundle_name,
+                &bundle_reloaded_response(bundle_name),
+            );
             record_load_failure(
                 bundle_name,
                 &source.to_string(),
@@ -533,6 +539,12 @@ fn reload_bundle(
             return;
         },
     };
+    catalog.begin_reload_transition(paths.clone());
+    let evicted_session_count = evict_streams_for_bundle(
+        delivery,
+        bundle_name,
+        &bundle_reloaded_response(bundle_name),
+    );
     // Tear the existing runtime down before reloading. A teardown *error* should
     // not block the attempt — it reports what tmux could not be asked, which the
     // restart may well fix.
@@ -560,7 +572,7 @@ fn reload_bundle(
     if let Ok(report) = teardown.as_ref()
         && report.unstopped_worker_count > 0
     {
-        catalog.remove(bundle_name);
+        catalog.abort_reload_transition(bundle_name);
         state.fingerprints.remove(bundle_name);
         record_load_failure(
             bundle_name,
@@ -580,9 +592,11 @@ fn reload_bundle(
 
     match startup_bundle(delivery, configuration_roots, &paths) {
         Ok(report) if report.ready_session_count > 0 => {
-            // Reload is reached only for a bundle whose intent is `Run` (held
-            // bundles are suppressed above), so the refreshed entry stays `Run`.
-            catalog.insert(paths, HostingIntent::Run);
+            // The catalog transition was published before the sweep; the
+            // commit point is here, where the runtime is up. Clearing the
+            // in-flight flag admits fresh Hellos onto the committed
+            // generation; the intent the begin step preserved stays `Run`.
+            catalog.end_reload_transition(bundle_name);
             state
                 .fingerprints
                 .insert(bundle_name.to_string(), fingerprint);
@@ -601,7 +615,7 @@ fn reload_bundle(
         outcome => {
             // The teardown already happened; a failed reload leaves the bundle
             // unloaded so new connections fail fast with validation_unknown_bundle.
-            catalog.remove(bundle_name);
+            catalog.abort_reload_transition(bundle_name);
             state.fingerprints.remove(bundle_name);
             match outcome {
                 Err(error) => record_load_failure(
@@ -631,7 +645,7 @@ fn unload_bundle(
     bundle_name: &str,
     state: &mut ReconcileState,
 ) {
-    let removed = catalog.remove(bundle_name);
+    let removed = catalog.remove_with_epoch_bump(bundle_name);
     let evicted_session_count = evict_streams_for_bundle(
         delivery,
         bundle_name,
@@ -733,7 +747,10 @@ fn bundle_unloaded_response(bundle_name: &str) -> RelayResponse {
     }
 }
 
-fn bundle_reloaded_response(bundle_name: &str) -> RelayResponse {
+/// Reloaded-frame constructor shared with the ordering tests: the
+/// test-only reload driver sweeps with the same typed frame the watcher
+/// uses, so a test that observes the frame proves a real sweep ran.
+pub(crate) fn bundle_reloaded_response(bundle_name: &str) -> RelayResponse {
     RelayResponse::Error {
         error: RelayError {
             code: "runtime_bundle_reloaded".to_string(),

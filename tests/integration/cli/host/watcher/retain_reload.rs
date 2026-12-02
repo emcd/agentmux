@@ -236,6 +236,119 @@ fn host_relay_watcher_reloads_modified_bundle_file_at_runtime() {
     assert_eq!(after["principal_id"], "a@alpha");
 }
 
+// A waiting transient bound to a bundle member is evicted with the same typed
+// reload frame as claiming sessions. It holds no registry claim, so the
+// claim-based eviction never matches it — but its Hello-time binding is stale
+// after the reload, and its first-request gate rechecks credentials, not
+// bundle generation. Without waiter tracking the transient would outlive the
+// generation it bound to.
+#[test]
+fn host_relay_watcher_evicts_waiting_transient_on_bundle_reload() {
+    let temporary = TempDir::new().expect("temporary");
+    let config_root = temporary.path().join("config");
+    let state_root = temporary.path().join("state");
+    let inscriptions_root = temporary.path().join("inscriptions");
+    fs::create_dir_all(&config_root).expect("create config root");
+    fs::create_dir_all(&state_root).expect("create state root");
+    fs::create_dir_all(&inscriptions_root).expect("create inscriptions root");
+    write_bundle_configuration_with_options(
+        &config_root,
+        "alpha",
+        Some(&["dev"]),
+        &["a"],
+        Some(true),
+    );
+    let fake_tmux = temporary.path().join("fake-tmux.sh");
+    write_fake_tmux_script(&fake_tmux);
+
+    let child = process::RelayChildGuard::new(
+        Command::new(env!("CARGO_BIN_EXE_agentmux"))
+            .args([
+                "host",
+                "relay",
+                "--configuration-directory",
+                &config_root.to_string_lossy(),
+                "--state-directory",
+                &state_root.to_string_lossy(),
+                "--inscriptions-directory",
+                &inscriptions_root.to_string_lossy(),
+            ])
+            .env("AGENTMUX_TMUX_COMMAND", &fake_tmux)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn agentmux host relay"),
+    );
+    wait_for_relay_ready(&state_root, "alpha");
+    assert_bundle_watch_started(&inscriptions_root);
+
+    // Waiting transient for a bundle member: acked, then parked with no
+    // request outstanding.
+    let socket =
+        agentmux::runtime::paths::RelayRuntimePaths::resolve(&state_root)
+            .relay_socket;
+    let mut stream =
+        UnixStream::connect(&socket).expect("connect relay socket");
+    let hello = json!({
+        "frame": "hello",
+        "schema_version": "1",
+        "principal_id": "a@alpha",
+        "identity_token": "socket-trust",
+        "transient": true,
+    });
+    stream
+        .write_all(
+            format!("{}\n", serde_json::to_string(&hello).expect("encode"))
+                .as_bytes(),
+        )
+        .expect("write transient hello");
+    stream.flush().expect("flush hello");
+    let reader_stream = stream.try_clone().expect("clone relay stream");
+    reader_stream
+        .set_read_timeout(Some(WATCHER_SIGNAL_WAIT_BUDGET))
+        .expect("set relay read timeout");
+    let mut reader = BufReader::new(reader_stream);
+    let ack = expect_watcher_signal(
+        read_next_frame(&mut reader),
+        "waiting transient hello ack",
+        &inscriptions_root,
+    );
+    assert_eq!(ack["frame"], "hello_ack");
+
+    // Modify the bundle file: the watcher reloads it.
+    write_bundle_configuration_with_options(
+        &config_root,
+        "alpha",
+        Some(&["dev"]),
+        &["a", "c"],
+        Some(true),
+    );
+    let eviction = expect_watcher_signal(
+        read_next_frame(&mut reader),
+        "waiting transient reload eviction frame",
+        &inscriptions_root,
+    );
+    assert_eq!(
+        eviction["response"]["error"]["code"], "runtime_bundle_reloaded",
+        "waiting transient must be evicted on reload: {eviction:?}"
+    );
+
+    // The bundle is still served after reload: a fresh Hello succeeds.
+    let after = poll_hello_first_frame(
+        &state_root,
+        "a@alpha",
+        "socket-trust",
+        |frame| frame["frame"] == "hello_ack",
+    );
+    assert_eq!(after["frame"], "hello_ack");
+
+    shutdown_relay_if_present(&state_root, "alpha");
+    let output = child
+        .wait_with_output(process::HARNESS_CHILD_WAIT_DEFAULT)
+        .expect("wait for agentmux host relay");
+    assert!(output.status.success(), "command should succeed");
+}
+
 // A definition appearing in an earlier layer over a byte-identical one in a
 // later layer — and later being removed to reveal it again — changes which file
 // supplies the identifier without changing a single content byte. Both

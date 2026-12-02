@@ -48,6 +48,8 @@ mod look;
 mod robustness;
 #[path = "relay_stream/routing/mod.rs"]
 mod routing;
+#[path = "relay_stream/transient_lifecycle.rs"]
+mod transient_lifecycle;
 
 fn write_bundle_configuration(
     temporary: &TempDir,

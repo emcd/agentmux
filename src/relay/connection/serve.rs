@@ -25,7 +25,7 @@ use super::super::drain::ConnectionWorkerSlot;
 use super::super::stream::{
     IncomingFrame, OutgoingFrame, SharedStreamWriter, StreamRegistration,
     StreamRevokeSignal, parse_incoming_frame, spawn_stream_writer,
-    unregister_stream, write_stream_frame_to_writer,
+    unregister_stream, untrack_transient_waiter, write_stream_frame_to_writer,
 };
 use super::super::{
     DeliveryContext, IdentityIntrospectRights, RelayResponse, relay_error,
@@ -47,6 +47,10 @@ pub(super) struct ConnectionBinding {
     /// Bound bundle for session principals; `None` for relay-wide principals,
     /// whose requests must carry an explicit target bundle.
     pub(super) bound_bundle: Option<BundleRuntimePaths>,
+    /// Lifecycle epoch captured atomically with the bundle lookup above;
+    /// `None` for relay-wide principals. A bundle-scoped transient compares
+    /// it against the live catalog before its first dispatch.
+    pub(super) bound_bundle_epoch: Option<u64>,
     /// Verified `principal_id` of the connection, set on a store-backed Hello
     /// and attached to each dispatched request for sender attribution; stays
     /// `None` for socket-trust connections.
@@ -70,6 +74,11 @@ pub(super) struct ConnectionBinding {
     /// attached to each dispatched request so dispatch can gate
     /// `IdentityIntrospect`; stays `None` for every other connection.
     pub(super) introspect_rights: Option<IdentityIntrospectRights>,
+    /// Requests already served on a transient (non-claiming) connection.
+    /// A transient connection serves exactly one request frame; further
+    /// frames are refused so the one-request contract holds even for a
+    /// client that pipelines requests or never disconnects.
+    pub(super) transient_requests_served: u32,
 }
 
 /// What the frame loop does once a handler returns.
@@ -205,6 +214,18 @@ impl Drop for RegistrationGuard {
         if let (Some(delivery), Some(registration)) =
             (self.delivery.take(), self.registration.take())
         {
+            // Transient registrations were never published: there is
+            // nothing to unregister, and attempting to would disturb
+            // another generation's entry. Drop the bundle-lifecycle
+            // waiter instead, if Hello tracked one; a missing entry is
+            // fine, since bundle eviction may have removed it first.
+            if registration.is_transient() {
+                untrack_transient_waiter(
+                    &delivery,
+                    registration.stream_id.as_str(),
+                );
+                return;
+            }
             let _ = unregister_stream(&delivery, &registration);
         }
     }
@@ -245,7 +266,12 @@ async fn serve_connection_frames(
         let read = match read_next_line(
             &mut reader,
             &mut line,
-            guard.current().is_some(),
+            // Unregistered (pre-hello) and transient one-shot reads stay
+            // bounded by the idle timeout; only an established persistent
+            // registration may park indefinitely.
+            guard
+                .current()
+                .is_none_or(|registration| registration.is_transient()),
             pre_hello_idle_timeout,
             worker_slot,
         )
@@ -309,7 +335,7 @@ async fn serve_connection_frames(
                     request,
                     &frame_context,
                     guard,
-                    &binding,
+                    &mut binding,
                 )
                 .await?
             },

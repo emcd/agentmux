@@ -235,3 +235,150 @@ fn verify_socket_trust(
         },
     }
 }
+
+/// Re-verifies a presented credential hash against the store's current
+/// record for `principal_id`: the record must exist, be unexpired, and
+/// carry the same credential hash (constant-time compare). This is the
+/// request-entry currency check for transient connections, which skip
+/// revocation tracking by design: it catches rotation, deletion, and
+/// expiry that landed after Hello. Codes mirror the fresh-Hello family
+/// except for rotation: a fresh Hello with a superseded PSK finds no
+/// hash-index entry (`validation_unrecognized_credential`), while this
+/// check finds the principal's new record by id and therefore reports
+/// the mismatch as `validation_identity_binding_mismatch`.
+/// Socket-trust connections carry no hash and skip this check at the
+/// call site.
+pub(crate) fn verify_transient_credential_currency(
+    state_root: &std::path::Path,
+    principal_id: &str,
+    presented_hash: &str,
+) -> Result<(), RelayError> {
+    use subtle::ConstantTimeEq;
+
+    let store = PrincipalStore::load(state_root)?;
+    let Some(record) = store.find_by_principal_id(principal_id) else {
+        return Err(relay_error(
+            "validation_unrecognized_credential",
+            "transient credential's principal is no longer registered; open a new connection",
+            Some(json!({ "principal_id": principal_id })),
+        ));
+    };
+    if record.is_expired(OffsetDateTime::now_utc()) {
+        return Err(relay_error(
+            "runtime_identity_expired",
+            "transient credential has expired; re-register or rotate the credential",
+            Some(json!({
+                "principal_id": principal_id,
+                "expires_at": record.expires_at,
+            })),
+        ));
+    }
+    let stored = record.credential_hash.as_bytes();
+    let candidate = presented_hash.as_bytes();
+    if stored.len() != candidate.len() || !bool::from(stored.ct_eq(candidate))
+    {
+        return Err(relay_error(
+            "validation_identity_binding_mismatch",
+            "presented credential no longer matches the registered credential; re-authenticate",
+            Some(json!({ "principal_id": principal_id })),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod currency_tests {
+    use std::collections::HashMap;
+
+    use tempfile::TempDir;
+
+    use super::super::store::PrincipalRecord;
+    use super::PrincipalType;
+    use super::verify_transient_credential_currency;
+
+    fn test_store(
+        temporary: &TempDir,
+        records: Vec<PrincipalRecord>,
+    ) -> std::path::PathBuf {
+        let state_root = temporary.path().join("state");
+        let identity_dir = state_root.join("identity");
+        std::fs::create_dir_all(&identity_dir)
+            .expect("create identity directory");
+        let envelope = serde_json::json!({
+            "format_version": 1,
+            "principals": records,
+        });
+        std::fs::write(
+            identity_dir.join("principals.json"),
+            serde_json::to_string_pretty(&envelope).expect("serialize store"),
+        )
+        .expect("write principals file");
+        state_root
+    }
+
+    fn test_record(id: &str, hash: &str) -> PrincipalRecord {
+        PrincipalRecord {
+            principal_id: id.to_string(),
+            principal_type: PrincipalType::User,
+            credential_hash: hash.to_string(),
+            scope: None,
+            expires_at: None,
+            metadata: HashMap::new(),
+        }
+    }
+
+    #[test]
+    fn matching_credential_passes() {
+        let temporary = TempDir::new().expect("temporary directory");
+        let state_root =
+            test_store(&temporary, vec![test_record("op@GLOBAL", "abc123")]);
+        verify_transient_credential_currency(
+            &state_root,
+            "op@GLOBAL",
+            "abc123",
+        )
+        .expect("matching credential is current");
+    }
+
+    #[test]
+    fn superseded_credential_is_a_binding_mismatch() {
+        let temporary = TempDir::new().expect("temporary directory");
+        let state_root =
+            test_store(&temporary, vec![test_record("op@GLOBAL", "new-hash")]);
+        let error = verify_transient_credential_currency(
+            &state_root,
+            "op@GLOBAL",
+            "old-hash",
+        )
+        .expect_err("rotated credential must fail");
+        assert_eq!(error.code, "validation_identity_binding_mismatch");
+    }
+
+    #[test]
+    fn deleted_principal_is_unrecognized() {
+        let temporary = TempDir::new().expect("temporary directory");
+        let state_root = test_store(&temporary, vec![]);
+        let error = verify_transient_credential_currency(
+            &state_root,
+            "op@GLOBAL",
+            "abc123",
+        )
+        .expect_err("deleted principal must fail");
+        assert_eq!(error.code, "validation_unrecognized_credential");
+    }
+
+    #[test]
+    fn expired_credential_reports_expiry() {
+        let temporary = TempDir::new().expect("temporary directory");
+        let mut record = test_record("op@GLOBAL", "abc123");
+        record.expires_at = Some("2000-01-01T00:00:00Z".to_string());
+        let state_root = test_store(&temporary, vec![record]);
+        let error = verify_transient_credential_currency(
+            &state_root,
+            "op@GLOBAL",
+            "abc123",
+        )
+        .expect_err("expired credential must fail");
+        assert_eq!(error.code, "runtime_identity_expired");
+    }
+}

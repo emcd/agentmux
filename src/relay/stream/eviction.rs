@@ -18,7 +18,8 @@ use std::sync::Arc;
 
 use super::{
     OutgoingFrame, RegistrationSource, RegistryEntry, RelayStreamEvent,
-    is_relay_wide, write_stream_frame_to_writer,
+    SharedStreamWriter, StreamRevokeSignal, TransientWaiter, is_relay_wide,
+    write_stream_frame_to_writer,
 };
 
 /// Whether to remove a matched entry entirely during eviction, or only detach
@@ -129,6 +130,29 @@ pub(crate) fn revoke_streams_for_identity(
     )
 }
 
+/// Tears down every live stream for `principal_id` except `exempt_stream_id`.
+/// Self-rotation keeps its own claim so the response reaches it; any other
+/// claiming holder is still revoked. A transient requester matches nothing,
+/// so the coexisting holder is revoked. `None` exempts nothing.
+pub(crate) fn revoke_streams_for_identity_except(
+    delivery: &Arc<DeliveryContext>,
+    principal_id: &str,
+    response: &RelayResponse,
+    exempt_stream_id: Option<&str>,
+) -> usize {
+    evict_streams(
+        delivery,
+        |entry| {
+            entry.authenticated_identity.as_deref() == Some(principal_id)
+                && !exempt_stream_id.is_some_and(|exempt| {
+                    entry.stream_id.as_deref() == Some(exempt)
+                })
+        },
+        response,
+        EvictionScope::DropStreamSourceOnly,
+    )
+}
+
 /// Evicts every registry entry in `namespace`. Used by the bundle file watcher
 /// when a bundle is unloaded (file removed) or reloaded (file modified): each
 /// connected session receives the supplied typed error frame
@@ -136,7 +160,10 @@ pub(crate) fn revoke_streams_for_identity(
 /// both static and dynamic entries for the namespace are removed so a reload
 /// recreates them from the current configuration. Relay-wide principals
 /// (`@GLOBAL`/`@EXTERNAL`/`@RELAY`) live in their own reserved namespaces and are
-/// never matched. Returns the number of connections torn down.
+/// never matched. Bundle-scoped transient waiters for the namespace are torn
+/// down with the same frame: they hold no registry entry, but their Hello-time
+/// binding is stale after the reload all the same. Returns the number of
+/// connections torn down, claiming and transient combined.
 pub(crate) fn evict_streams_for_bundle(
     delivery: &Arc<DeliveryContext>,
     namespace: &str,
@@ -147,7 +174,82 @@ pub(crate) fn evict_streams_for_bundle(
         |entry| entry.namespace == namespace,
         response,
         EvictionScope::DropEntry,
-    )
+    ) + evict_transient_waiters_for_bundle(delivery, namespace, response)
+}
+
+/// Tears down every tracked transient waiter bound to `namespace`, delivering
+/// the same typed frame claiming connections receive. Returns the number
+/// torn down.
+fn evict_transient_waiters_for_bundle(
+    delivery: &Arc<DeliveryContext>,
+    namespace: &str,
+    response: &RelayResponse,
+) -> usize {
+    let targets = {
+        let registry = delivery.stream_registry();
+        let Ok(mut waiters) = registry.transient_waiters.lock() else {
+            return 0;
+        };
+        let mut targets = Vec::new();
+        waiters.retain(|_, waiter: &mut TransientWaiter| {
+            if waiter.namespace == namespace {
+                targets.push((waiter.writer.clone(), waiter.revoke.clone()));
+                false
+            } else {
+                true
+            }
+        });
+        targets
+    };
+    let count = targets.len();
+    for (writer, revoke) in targets {
+        let _ = write_stream_frame_to_writer(
+            &writer,
+            OutgoingFrame::Response {
+                request_id: None,
+                response,
+            },
+        );
+        revoke.notify_one();
+    }
+    count
+}
+
+/// Tracks a bundle-scoped transient connection for bundle lifecycle eviction.
+/// The waiter carries the writer and teardown signal the registry entry would
+/// have held, so an unload/reload reaches the connection with the same typed
+/// frame. Relay-wide transients carry no bundle binding and are never tracked.
+/// Overwrites any prior waiter for the same stream id.
+pub(crate) fn track_transient_waiter(
+    delivery: &Arc<DeliveryContext>,
+    stream_id: &str,
+    namespace: &str,
+    writer: &SharedStreamWriter,
+    revoke: &StreamRevokeSignal,
+) {
+    let registry = delivery.stream_registry();
+    if let Ok(mut waiters) = registry.transient_waiters.lock() {
+        waiters.insert(
+            stream_id.to_string(),
+            TransientWaiter {
+                namespace: namespace.to_string(),
+                writer: writer.clone(),
+                revoke: revoke.clone(),
+            },
+        );
+    }
+}
+
+/// Drops a transient waiter, e.g. when its connection tears down normally. A
+/// missing entry is not an error: eviction may have removed it first.
+pub(crate) fn untrack_transient_waiter(
+    delivery: &Arc<DeliveryContext>,
+    stream_id: &str,
+) {
+    let registry = delivery.stream_registry();
+    if let Ok(mut waiters) = registry.transient_waiters.lock() {
+        waiters.remove(stream_id);
+    }
 }
 
 /// Fans an `identity.revoked` event out to every live trusted-host (application

@@ -51,24 +51,19 @@ pub(super) enum ReadLineOutcome {
 
 /// Reads the next framed line, racing the cooperative shutdown signal so a
 /// worker parked on a long-lived stream read exits promptly when the host
-/// begins draining. Pre-hello reads are additionally bounded by
+/// begins draining. Idle-bounded reads (before any hello, and after hello
+/// on a transient one-shot connection) additionally time out at
 /// `pre_hello_idle_timeout` so an unresponsive client cannot consume a
-/// connection slot indefinitely; post-hello reads block until a frame, EOF, or
-/// the shutdown signal arrives.
+/// connection slot indefinitely; established persistent connections block
+/// until a frame, EOF, or the shutdown signal arrives.
 pub(super) async fn read_next_line(
     reader: &mut BufReader<OwnedReadHalf>,
     line: &mut String,
-    after_hello: bool,
+    idle_bounded: bool,
     pre_hello_idle_timeout: Duration,
     worker_slot: &mut ConnectionWorkerSlot,
 ) -> ReadLineOutcome {
-    let read_result = if after_hello {
-        tokio::select! {
-            biased;
-            () = worker_slot.shutdown_signal() => return ReadLineOutcome::ShutdownRequested,
-            result = reader.read_line(line) => result,
-        }
-    } else {
+    let read_result = if idle_bounded {
         tokio::select! {
             biased;
             () = worker_slot.shutdown_signal() => return ReadLineOutcome::ShutdownRequested,
@@ -78,6 +73,12 @@ pub(super) async fn read_next_line(
                     Err(Elapsed { .. }) => return ReadLineOutcome::PreHelloIdleTimeout,
                 }
             }
+        }
+    } else {
+        tokio::select! {
+            biased;
+            () = worker_slot.shutdown_signal() => return ReadLineOutcome::ShutdownRequested,
+            result = reader.read_line(line) => result,
         }
     };
     match read_result {

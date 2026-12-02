@@ -723,3 +723,117 @@ fn choices_pick_selected_rejects_unknown_option_id() {
     shutdown_stream(&client_stream, "shutdown client stream");
     join_handle.join().expect("join relay thread");
 }
+
+/// Asserts no frame arrives within a short budget: the connection stays open
+/// (EOF would mean it was torn down) but nothing is delivered to it.
+fn expect_no_frame(reader: &mut BufReader<UnixStream>, context: &str) {
+    reader
+        .get_ref()
+        .set_read_timeout(Some(Duration::from_millis(500)))
+        .expect("set negative-assertion read timeout");
+    let mut line = String::new();
+    match reader.read_line(&mut line) {
+        Ok(0) => panic!("{context}: connection closed unexpectedly"),
+        Ok(_) => panic!("{context}: unexpected frame: {line}"),
+        Err(source)
+            if source.kind() == ErrorKind::TimedOut
+                || source.kind() == ErrorKind::WouldBlock => {},
+        Err(source) => panic!("{context}: unexpected read error: {source:?}"),
+    }
+}
+
+// A transient UI Hello for an already-held identity must not replay to the
+// coexisting holder. Registration replay is routed by principal through the
+// registry to the *registered* connection, not the new one, so an ungated
+// transient Hello would send an unsolicited reconnect snapshot plus pending
+// replay to the existing holder even if the transient never submits a
+// request. Claiming reconnects still replay (see
+// choice_request_persists_across_authorized_ui_reconnect): the holder's
+// initial snapshot below pins the intact path.
+#[test]
+fn transient_ui_hello_sends_no_replay_to_coexisting_holder() {
+    let delivery = std::sync::Arc::new(agentmux::relay::DeliveryContext::new(
+        agentmux::relay::DeliveryConfiguration::default(),
+    ));
+    let temporary = TempDir::new().expect("temporary directory");
+    let bundle_name = "party_choice_transient_no_replay";
+    let configuration_roots =
+        write_bundle_configuration(&temporary, bundle_name);
+    write_tui_configuration(&configuration_roots, "default", bundle_name);
+    write_policies_with_choose(&configuration_roots, "home");
+    let state_root = temporary.path().join("state");
+    let bundle_paths = BundleRuntimePaths::resolve(&state_root, bundle_name)
+        .expect("bundle paths");
+    seed_choices_queue(
+        &bundle_paths.runtime_directory,
+        "perm-held",
+        "allow-once",
+    );
+    let holder_id = global_user_id(bundle_name);
+
+    // Claiming holder connects first: its snapshot plus replay pin the
+    // intact claiming path.
+    let (mut holder, holder_join) =
+        spawn_relay_connection(&delivery, &configuration_roots, &bundle_paths);
+    let mut holder_reader =
+        BufReader::new(holder.try_clone().expect("clone holder stream"));
+    send_json(
+        &mut holder,
+        json!({
+            "frame": "hello",
+            "schema_version": "1",
+            "principal_id": holder_id,
+            "identity_token": "socket-trust",
+        }),
+    );
+    assert_eq!(
+        read_json(&mut holder_reader)["frame"],
+        "hello_ack",
+        "holder hello not acked"
+    );
+    let snapshot =
+        read_until_event_type(&mut holder_reader, "choices.snapshot");
+    assert_eq!(snapshot["event"]["payload"]["pending_count"], 1);
+    let requested =
+        read_until_event_type(&mut holder_reader, "choices.requested");
+    assert_eq!(
+        requested["event"]["payload"]["choice_request_id"],
+        "perm-held"
+    );
+
+    // Transient Hello for the same identity: acked without claiming.
+    let (mut transient, transient_join) =
+        spawn_relay_connection(&delivery, &configuration_roots, &bundle_paths);
+    let mut transient_reader =
+        BufReader::new(transient.try_clone().expect("clone stream"));
+    send_json(
+        &mut transient,
+        json!({
+            "frame": "hello",
+            "schema_version": "1",
+            "principal_id": holder_id,
+            "identity_token": "socket-trust",
+            "transient": true,
+        }),
+    );
+    assert_eq!(
+        read_json(&mut transient_reader)["frame"],
+        "hello_ack",
+        "transient hello not acked"
+    );
+
+    // Neither the holder nor the transient itself receives any replay.
+    expect_no_frame(
+        &mut holder_reader,
+        "holder must receive no replay for a transient hello",
+    );
+    expect_no_frame(
+        &mut transient_reader,
+        "transient hello yields its ack only",
+    );
+
+    shutdown_stream(&transient, "shutdown transient stream");
+    transient_join.join().expect("join transient relay thread");
+    shutdown_stream(&holder, "shutdown holder stream");
+    holder_join.join().expect("join holder relay thread");
+}

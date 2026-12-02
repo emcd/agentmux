@@ -739,6 +739,7 @@ pub fn rotate_principal_credential(
                         &runtime.delivery,
                         principal_id,
                         "",
+                        None,
                     );
                 emit_inscription(
                     "relay.identity.psk_rotate_failed",
@@ -762,6 +763,7 @@ pub fn rotate_principal_credential(
                         &runtime.delivery,
                         principal_id,
                         "",
+                        None,
                     );
                 emit_inscription(
                     "relay.identity.psk_rotated",
@@ -797,6 +799,7 @@ pub fn rotate_principal_credential(
                             &runtime.delivery,
                             principal_id,
                             "",
+                            None,
                         );
                     emit_inscription(
                         "relay.identity.psk_rotate_failed",
@@ -812,8 +815,12 @@ pub fn rotate_principal_credential(
             },
         },
     };
-    let (revoked_connections, notified_hosts) =
-        revoke_superseded_credential(&runtime.delivery, principal_id, "");
+    let (revoked_connections, notified_hosts) = revoke_superseded_credential(
+        &runtime.delivery,
+        principal_id,
+        "",
+        None,
+    );
     emit_inscription(
         "relay.identity.psk_rotated",
         &json!({

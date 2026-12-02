@@ -16,6 +16,7 @@ pub(crate) use verify::{
     IdentityIntrospectRights, SOCKET_TRUST_TOKEN, VerifiedIdentity,
     classify_principal_id, hash_token_sha256, scope_permits,
     split_principal_id, verify_hello_credential,
+    verify_transient_credential_currency,
 };
 
 pub(crate) use super::peer_scope::{

@@ -775,3 +775,117 @@ fn change_psk_fans_out_identity_revoked_to_trusted_hosts() {
         "revoked event must be routed to the watching host"
     );
 }
+
+// A transient self-rotation coexisting with a distinct claiming holder for
+// the same principal must answer the requester and still revoke the holder.
+// The exemption is per requesting stream: a transient requester holds no
+// registry entry, so the holder is the only match and must receive the
+// existing typed revocation. A principal-wide exemption would skip the
+// holder and leave a claiming session alive on the superseded credential,
+// violating the claiming obligations the transient exception preserves.
+#[test]
+fn transient_self_rotation_revokes_coexisting_claiming_holder() {
+    let delivery = std::sync::Arc::new(agentmux::relay::DeliveryContext::new(
+        agentmux::relay::DeliveryConfiguration::default(),
+    ));
+    let temporary = TempDir::new().expect("temporary directory");
+    let bundle_name = "ident_transient_self_rotate_holder";
+    let configuration_roots =
+        write_identity_configuration(&temporary, bundle_name);
+    let state_root = temporary.path().join("state");
+    let bundle_paths = BundleRuntimePaths::resolve(&state_root, bundle_name)
+        .expect("bundle paths");
+    let operator = global_user_id(bundle_name);
+
+    let operator_psk = register_peer(
+        &delivery,
+        &configuration_roots,
+        &bundle_paths,
+        bundle_name,
+        &operator,
+        None,
+    );
+
+    // Claiming holder for the same principal: store-backed Hello so the
+    // registry records an `authenticated_identity` the revocation sweep can
+    // match. A socket-trust holder would carry none and never be matched.
+    let (mut holder_client, holder_join) =
+        spawn_relay_connection(&delivery, &configuration_roots, &bundle_paths);
+    let mut holder_reader = BufReader::new(
+        holder_client.try_clone().expect("clone holder stream"),
+    );
+    send_json(
+        &mut holder_client,
+        json!({
+            "frame": "hello",
+            "schema_version": "1",
+            "principal_id": operator,
+            "identity_token": operator_psk,
+        }),
+    );
+    assert_eq!(
+        read_json(&mut holder_reader)["frame"],
+        "hello_ack",
+        "claiming holder hello not acked"
+    );
+
+    // Transient self-rotation for the same principal: no claim, so no
+    // conflict with the holder, but verified and authorized exactly like a
+    // claiming connection.
+    let (mut transient_client, transient_join) =
+        spawn_relay_connection(&delivery, &configuration_roots, &bundle_paths);
+    let mut transient_reader = BufReader::new(
+        transient_client
+            .try_clone()
+            .expect("clone transient stream"),
+    );
+    send_json(
+        &mut transient_client,
+        json!({
+            "frame": "hello",
+            "schema_version": "1",
+            "principal_id": operator,
+            "identity_token": operator_psk,
+            "transient": true,
+        }),
+    );
+    assert_eq!(
+        read_json(&mut transient_reader)["frame"],
+        "hello_ack",
+        "transient hello not acked"
+    );
+    send_json(
+        &mut transient_client,
+        json!({
+            "frame": "request",
+            "request_id": "transient-self-rotate-1",
+            "request": {"operation": "change_psk", "principal_id": operator},
+        }),
+    );
+
+    // The rotating caller receives the rotated credential, not a revocation.
+    let rotation = read_json_skipping_hello_ack(&mut transient_reader);
+    assert_eq!(
+        rotation["response"]["kind"], "change_psk",
+        "transient self-rotation must answer the requester: {rotation:?}"
+    );
+    let rotated_psk = rotation["response"]["psk"]
+        .as_str()
+        .expect("psk in transient self-rotation response");
+    assert_ne!(
+        rotated_psk, operator_psk,
+        "transient self-rotation must mint a new psk"
+    );
+
+    // The distinct claiming holder receives the existing typed revocation.
+    let revoked = read_json_skipping_hello_ack(&mut holder_reader);
+    assert_eq!(
+        revoked["response"]["error"]["code"], "runtime_identity_revoked",
+        "coexisting claiming holder must be revoked: {revoked:?}"
+    );
+
+    shutdown_stream(&transient_client, "shutdown transient stream");
+    transient_join.join().expect("join transient relay thread");
+    shutdown_stream(&holder_client, "shutdown holder stream");
+    holder_join.join().expect("join holder relay thread");
+}
