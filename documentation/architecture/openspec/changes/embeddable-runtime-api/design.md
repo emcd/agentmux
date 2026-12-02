@@ -434,7 +434,11 @@ than post-success state. A state-root-filtered test gate parks
 preparation between the tentative install and the first bundle side
 effect, pinning the unpublished window with a timing-observable trace.
 Read-only `catalog()`/`peers()` views expose the bound pair without
-conferring rebinding authority.
+conferring rebinding authority. The public GLOBAL list branch is
+gated where the socket path is not: relay-wide registry visibility
+requires the requester's list control to reach the `all` tier in
+their home (or operator) policy, so a valid credential alone never
+reads the registry and no target bundle's policy is borrowed.
 
 Scope treatment of the shared spine and shutdown changes, proposed
 for agreement: the admission guard, publish-inside-span span, commit
