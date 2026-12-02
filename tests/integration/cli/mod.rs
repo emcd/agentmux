@@ -20,4 +20,5 @@ mod pty_state_propagation;
 mod raww;
 mod send;
 mod state_propagation;
+mod transient_hello;
 mod tui;

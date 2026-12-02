@@ -345,10 +345,33 @@ one directory apart; prefer `control` when the authorization sense is meant.
     detached, typed error frame written, teardown signal fired), then removed or
     kept as a static shell per the eviction scope. `revoke_streams_for_identity`
     (matched by verified `authenticated_identity`, used by `change psk` and
-    `drop peer`; keeps static shells) and `evict_streams_for_bundle` (matched by
+    `drop peer`; keeps static shells, exempting only the requesting stream on
+    self-rotation) and `evict_streams_for_bundle` (matched by
     namespace, used by
-    the bundle watcher; removes entries) are thin wrappers over it — there is no
-    independent per-feature eviction path.
+    the bundle watcher; removes entries, and also tears down the tracked
+    bundle-scoped transient waiters — transients hold no registry entry, but
+    their Hello-time binding is stale after a reload all the same) are thin
+    wrappers over it — there is no
+    independent per-feature eviction path. The catalog carries a lifecycle
+    epoch per bundle, bumped atomically with every evicting unload/reload
+    (replacement or removal) under the same write guard that the Hello lookup
+    reads under, and the watcher publishes the transition before sweeping:
+    a waiter published after the sweep still carries the outgoing epoch, so
+    a bundle-scoped transient re-checks it both after waiter publication
+    (refusing before ACK with the typed transition disposition instead of
+    parking an undispatched claim) and before its first dispatch (refusing
+    a dead generation with `runtime_bundle_reloaded`, or
+    `runtime_bundle_unloaded` when the entry is gone). Track-then-check keeps
+    every waiter visible to a later sweep, which evicts it with its own
+    typed frame. A reload transition also sets an in-flight flag until the
+    runtime commits or the entry is removed, because a fresh Hello resolving
+    after the sweep but before the commit observes the new epoch: the flag
+    keeps the reload non-admissible until successful startup publication, and
+    the abort path fails later Hellos fast as unknown. Sweeping first would
+    admit a buffered request read between the sweep and the bump. The
+    admission snapshot is not atomic with blocking dispatch: once started,
+    already-running work is not recalled when the connection tears down
+    mid-flight — the fence orders admission, not execution.
 - `watcher.rs`
   - runtime bundle file watcher. Watches the bundles configuration directory
     (debounced ~200ms via `notify`) and reconciles the loaded `BundleCatalog`
@@ -827,10 +850,14 @@ one directory apart; prefer `control` when the authorization sense is meant.
   `runtime_identity_*` frame ahead of the close, distinct from the
   transport-level `relay_unavailable`.
 - A `change psk` rotation replaces the stored hash immediately and revokes any
-  live connection that authenticated with the old credential: the connection
+  live claiming connection that authenticated with the old credential, except
+  the requesting stream on a self-rotation: the connection
   receives a `runtime_identity_revoked` error frame and is force-closed (Slice
   2). Revocation is keyed by the connection's verified `principal_id`, recorded
-  on its stream-registry entry at Hello; socket-trust connections carry no
+  on its stream-registry entry at Hello, and narrowed to the requesting
+  `stream_id` for the exemption — so a transient (non-claiming) self-rotation,
+  which holds no entry, still revokes a coexisting claiming holder for the same
+  principal; socket-trust connections carry no
   verified identity and are never revoked. The registry entry is evicted before
   the teardown signal fires, so a reconnect presenting the rotated credential is
   not wedged into an identity-claim conflict against the dying connection.
@@ -1160,7 +1187,10 @@ operational details that do not fit a diagram.
   Health says whether the target can be reached at all; readiness says whether it
   will take a write now. Only the first is a reason to stop waiting.
 - Pre-hello idle sockets are reaped in host connection workers to prevent
-  starvation (`AGENTMUX_RELAY_PRE_HELLO_IDLE_TIMEOUT_MS` override).
+  starvation (`AGENTMUX_RELAY_PRE_HELLO_IDLE_TIMEOUT_MS` override). The same
+  bound covers a transient connection's waits — before its single request and
+  after its response, since a transient never parks a persistent claim — while
+  only an established claiming registration may park indefinitely.
 - Each connection owns a per-connection writer task (mpsc + tokio write half)
   that applies a relay-to-client write timeout
   (`AGENTMUX_RELAY_CONNECTION_WRITE_TIMEOUT_MS` override, default 5s). A

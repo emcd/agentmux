@@ -17,9 +17,152 @@
 //! unless armed: unarmed commits cost one mutex probe.
 
 use std::{
+    collections::HashMap,
     sync::{Mutex, mpsc},
     time::Duration,
 };
+
+/// Where a test parks a transient connection: between binding resolution
+/// and waiter publication (`BeforeTrack`), or at first-request lifecycle
+/// admission (`BeforeAdmission`). Parks are keyed by `(state_root, bundle,
+/// point)` so parallel tests arm and disarm independently: one test's arm
+/// neither overwrites another's nor is cleared by another's disarm. One
+/// firing consumes only its own key. The hook only blocks and releases; all
+/// catalog mutation stays in the explicit test-called drivers below, so
+/// production code paths never change behavior when armed beyond pausing at
+/// the marked point.
+///
+/// Inert unless armed: unarmed Hellos and admissions cost one mutex probe on
+/// the transient path only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TransientHelloParkPoint {
+    BeforeTrack,
+    BeforeAdmission,
+}
+
+/// Rendezvous a test installs to park a transient connection at a fixed
+/// point. The hook initiates no transition.
+struct TransientHelloPark {
+    reached_tx: mpsc::Sender<()>,
+    proceed_rx: mpsc::Receiver<()>,
+}
+
+type TransientHelloParks = HashMap<
+    (std::path::PathBuf, String, TransientHelloParkPoint),
+    TransientHelloPark,
+>;
+
+static TRANSIENT_HELLO_PARKS: std::sync::OnceLock<Mutex<TransientHelloParks>> =
+    std::sync::OnceLock::new();
+
+fn transient_hello_parks() -> &'static Mutex<TransientHelloParks> {
+    TRANSIENT_HELLO_PARKS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Arms a one-shot park for the next transient connection bound to
+/// `bundle_name` under `state_root` that reaches `point`, returning the
+/// rendezvous channels. Disarm with [`disarm_transient_hello_park`] when
+/// done.
+pub fn arm_transient_hello_park(
+    state_root: &std::path::Path,
+    bundle_name: &str,
+    point: TransientHelloParkPoint,
+) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+    let (reached_tx, reached_rx) = mpsc::channel::<()>();
+    let (proceed_tx, proceed_rx) = mpsc::channel::<()>();
+    transient_hello_parks()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(
+            (state_root.to_path_buf(), bundle_name.to_string(), point),
+            TransientHelloPark {
+                reached_tx,
+                proceed_rx,
+            },
+        );
+    (reached_rx, proceed_tx)
+}
+
+/// Removes any armed transient-Hello park for `bundle_name` under
+/// `state_root` at `point`, leaving other keys untouched.
+pub fn disarm_transient_hello_park(
+    state_root: &std::path::Path,
+    bundle_name: &str,
+    point: TransientHelloParkPoint,
+) {
+    transient_hello_parks()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .remove(&(state_root.to_path_buf(), bundle_name.to_string(), point));
+}
+
+/// Pause point for a transient connection at `point`. When a park armed for
+/// (`state_root`, `namespace`, `point`) is installed, signals arrival and
+/// blocks until the test releases it, consuming the arming. Unarmed (or
+/// non-matching) calls return immediately. Timeouts fail loudly rather than
+/// resolving ambiguously: a stuck gate must never be mistaken for a
+/// lifecycle decision.
+pub(crate) fn park_transient_hello_if_armed(
+    state_root: &std::path::Path,
+    namespace: &str,
+    point: TransientHelloParkPoint,
+) {
+    let gate = transient_hello_parks()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .remove(&(state_root.to_path_buf(), namespace.to_string(), point));
+    let Some(gate) = gate else {
+        return;
+    };
+    let _ = gate.reached_tx.send(());
+    gate.proceed_rx
+        .recv_timeout(Duration::from_secs(30))
+        .expect("test transient-hello park released");
+}
+
+/// Test-only driver for the catalog-and-sweep half of a watcher reload:
+/// resolves the bundle paths, publishes the transition (epoch bump plus
+/// entry replacement plus in-flight flag), then sweeps claiming entries
+/// and tracked transient waiters with the reload frame. This mirrors the
+/// watcher's order (transition before sweep) minus teardown/startup, which
+/// have no bearing on the publication-versus-admission ordering under test.
+/// Returns the evicted connection count.
+pub fn begin_transient_hello_reload_for_testing(
+    delivery: &std::sync::Arc<super::DeliveryContext>,
+    catalog: &super::catalog::BundleCatalog,
+    state_root: &std::path::Path,
+    bundle_name: &str,
+) -> usize {
+    let paths = crate::runtime::paths::BundleRuntimePaths::resolve(
+        state_root,
+        bundle_name,
+    )
+    .expect("test bundle paths resolve");
+    catalog.begin_reload_transition(paths);
+    super::stream::evict_streams_for_bundle(
+        delivery,
+        bundle_name,
+        &super::watcher::bundle_reloaded_response(bundle_name),
+    )
+}
+
+/// Test-only commit for a begun reload: clears the in-flight flag so fresh
+/// Hellos bind the committed generation again.
+pub fn commit_transient_hello_reload_for_testing(
+    catalog: &super::catalog::BundleCatalog,
+    bundle_name: &str,
+) {
+    catalog.end_reload_transition(bundle_name);
+}
+
+/// Test-only abort for a begun reload: removes the entry with a bump and
+/// clears the in-flight flag, so later Hellos fail fast as unknown.
+pub fn abort_transient_hello_reload_for_testing(
+    catalog: &super::catalog::BundleCatalog,
+    bundle_name: &str,
+) {
+    catalog.abort_reload_transition(bundle_name);
+}
 
 /// A rendezvous installed by one test for one peer principal.
 pub struct AuthorityGate {

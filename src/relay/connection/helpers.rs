@@ -223,9 +223,10 @@ pub(super) fn resolve_hello_binding(
                     Some(json!({ "principal_id": hello.principal_id })),
                 )
             })?;
-            let bundle_paths = bundle_catalog
-                .lookup(namespace)
-                .ok_or_else(|| unknown_bundle_error(namespace))?;
+            let (bundle_paths, bound_bundle_epoch, _) =
+                bundle_catalog.lookup_with_epoch(namespace);
+            let bundle_paths =
+                bundle_paths.ok_or_else(|| unknown_bundle_error(namespace))?;
             let session_type = resolve_bundle_member_session_type(
                 configuration_roots,
                 namespace,
@@ -235,6 +236,7 @@ pub(super) fn resolve_hello_binding(
                 session_type,
                 principal_id: hello.principal_id.clone(),
                 bound_bundle: Some(bundle_paths),
+                bound_bundle_epoch: Some(bound_bundle_epoch),
                 store_backed,
                 credential_hash: credential_hash.clone(),
                 introspect_rights,
@@ -249,6 +251,7 @@ pub(super) fn resolve_hello_binding(
                 session_type,
                 principal_id: hello.principal_id.clone(),
                 bound_bundle: None,
+                bound_bundle_epoch: None,
                 store_backed,
                 credential_hash: credential_hash.clone(),
                 introspect_rights,
@@ -259,12 +262,45 @@ pub(super) fn resolve_hello_binding(
                 session_type: SessionType::Pubsub,
                 principal_id: hello.principal_id.clone(),
                 bound_bundle: None,
+                bound_bundle_epoch: None,
                 store_backed,
                 credential_hash,
                 introspect_rights,
             })
         },
     }
+}
+
+/// Re-checks a bundle-scoped transient binding against the live catalog:
+/// entry gone (unloaded), epoch moved (reloaded), or reload published but
+/// uncommitted (commit window). Returns the typed transition refusal when
+/// the old binding must not proceed, `None` when it may. Both the
+/// post-publication Hello check and the first-request admission check share
+/// it, so a missed sweep refuses identically at either point.
+pub(super) fn check_transient_bundle_lifecycle(
+    bundle_catalog: &BundleCatalog,
+    bound_bundle: &BundleRuntimePaths,
+    bound_bundle_epoch: Option<u64>,
+) -> Option<RelayError> {
+    let (current_paths, current_epoch, reload_in_flight) =
+        bundle_catalog.lookup_with_epoch(bound_bundle.bundle_name.as_str());
+    if current_paths.is_none() {
+        return Some(relay_error(
+            "runtime_bundle_unloaded",
+            "bundle configuration file was removed; the relay unloaded the bundle",
+            Some(json!({ "bundle_name": bound_bundle.bundle_name })),
+        ));
+    }
+    let reloaded = reload_in_flight
+        || bound_bundle_epoch
+            .is_some_and(|captured| captured != current_epoch);
+    reloaded.then(|| {
+        relay_error(
+            "runtime_bundle_reloaded",
+            "bundle configuration file changed; the relay reloaded the bundle",
+            Some(json!({ "bundle_name": bound_bundle.bundle_name })),
+        )
+    })
 }
 
 /// Resolves the session type for a hello identity matching a bundle member.

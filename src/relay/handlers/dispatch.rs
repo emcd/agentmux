@@ -180,6 +180,7 @@ pub(in crate::relay) fn handle_identity_admin_request(
     configuration_roots: &ConfigurationRoots,
     state_root: &Path,
     requester_principal_id: &str,
+    requester_stream_id: Option<&str>,
 ) -> Result<RelayResponse, RelayError> {
     match request {
         RelayRequest::NewPeer {
@@ -204,6 +205,7 @@ pub(in crate::relay) fn handle_identity_admin_request(
             configuration_roots,
             state_root,
             requester_principal_id,
+            requester_stream_id,
             principal_id,
             destination,
         ),

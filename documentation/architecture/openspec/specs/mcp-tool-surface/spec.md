@@ -1285,7 +1285,9 @@ credential-destination selector as `new peer` (Response by default, Path for
 output_path, Config for write_to_config), with identical session-only Config
 derivation, path preconditions, and safe-segment validation. It SHALL stage and
 commit the destination before revoking live connections holding the prior
-credential, other than the requester. A rejected or failed destination SHALL
+credential, other than the requesting connection (the self-rotation exemption
+covers only that stream; a transient self-rotation holds no claim and exempts
+nothing — see approved decision 0006). A rejected or failed destination SHALL
 NOT rotate the PSK or revoke any connection. Rotation is relay-wide and SHALL
 require `change.psk=all`; home SHALL be insufficient.
 
@@ -1295,8 +1297,11 @@ NOT grant scope administration. Rotation replaces a credential while the
 principal persists, so it is not revocation under `relay-identity`'s
 `Revocation and Expiry Enforcement` requirement; its teardown obligations follow.
 
-The relay SHALL tear down every session authenticated with the prior credential
-other than the requester. Before closing each it SHALL emit a
+The relay SHALL tear down every claiming session authenticated with the prior credential
+other than the requesting connection, except transient (non-claiming) sessions
+per approved decision 0006 (a transient connection holds no registry claim and
+follows that exception's entry re-verification, single-use, and idle rules
+instead of this sweep). Before closing each it SHALL emit a
 `runtime_identity_revoked` typed error frame. A bare connection drop without the
 typed frame is not permitted, being indistinguishable from relay_unavailable.
 
@@ -1308,9 +1313,11 @@ The relay SHALL NOT tear down the requesting connection on self-rotation: it
 awaits the response carrying the only new PSK copy with Response destination.
 Tearing it down discards that response after the hash was committed. The relay
 SHALL still emit identity.revoked to trusted hosts so their credential caches
-are invalidated. Excluding the requester cannot leave another live session
-holding the old credential because the registry admits at most one connection
-per principal_id.
+are invalidated. Excluding only the requesting stream cannot leave another live
+claiming session holding the old credential unrevoked: the registry admits at
+most one claiming connection per principal_id, and a transient (non-claiming)
+self-rotation holds no claim, so any coexisting claiming holder for the same
+principal is still revoked (see approved decision 0006).
 
 #### Scenario: Advertise change tool
 

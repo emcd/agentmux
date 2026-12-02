@@ -74,6 +74,12 @@ pub struct RelayStreamSession {
     /// rather than a session's provisioned credential or the socket-trust
     /// sentinel; `None` for an ordinary session client.
     identity_token_override: Option<String>,
+    /// One-shot/transient mode: the Hello asks the relay not to claim a
+    /// live identity for this connection. Set only by the one-shot
+    /// `request_relay` entry point, whose open-use-drop contract never
+    /// needs registry presence; persistent sessions (TUI, MCP, peer
+    /// relays) always claim.
+    transient: bool,
     connection: Option<RelayStreamConnection>,
 }
 
@@ -90,6 +96,10 @@ enum StreamClientFrame<'a> {
         schema_version: &'a str,
         principal_id: &'a str,
         identity_token: &'a str,
+        /// Ask the relay not to claim a live identity for this
+        /// connection. One-shot/transient use only; persistent and peer
+        /// sessions always claim.
+        transient: bool,
     },
     Request {
         request_id: &'a str,
@@ -128,8 +138,18 @@ impl RelayStreamSession {
             namespace,
             session_id,
             identity_token_override: None,
+            transient: false,
             connection: None,
         }
+    }
+
+    /// Marks this session one-shot: its Hello asks the relay not to
+    /// claim a live identity, since the connection is opened, used for
+    /// one exchange, and dropped. Only the one-shot `request_relay`
+    /// entry point sets this; every persistent or peer session keeps
+    /// the default claiming behavior.
+    pub fn set_transient(&mut self) {
+        self.transient = true;
     }
 
     /// Creates an outbound peer relay session that presents `<connect_as>@RELAY`
@@ -139,6 +159,10 @@ impl RelayStreamSession {
     /// directly (read from the peer credential path by the caller) rather than
     /// resolved from a session credential path, since a peer relay authenticates
     /// as the `@RELAY` principal the peer issued this relay, not a bundle session.
+    ///
+    /// Peer relays always claim: ingress scope tracking and revocation
+    /// delivery depend on the registry entry, so the transient one-shot
+    /// mode is never used here.
     #[must_use]
     pub(crate) fn for_peer_relay(
         socket_path: PathBuf,
@@ -150,6 +174,7 @@ impl RelayStreamSession {
             namespace: super::RELAY_NAMESPACE.to_string(),
             session_id: connect_as,
             identity_token_override: Some(identity_token),
+            transient: false,
             connection: None,
         }
     }
@@ -459,6 +484,7 @@ impl RelayStreamSession {
                 schema_version: SCHEMA_VERSION,
                 principal_id: principal_id.as_str(),
                 identity_token: identity_token.as_str(),
+                transient: self.transient,
             },
         )
         .map_err(ConnectAttemptError::Io)?;
@@ -771,6 +797,13 @@ fn is_ignorable_socket_option_error(error: &io::Error) -> bool {
 /// Sends one Hello + request frame to the relay socket and returns the parsed
 /// response. The connection is opened, used for one exchange, and dropped.
 ///
+/// The Hello asks for transient (non-claiming) delivery: a one-shot
+/// command shares no live identity with a persistent holder, so a TUI
+/// session and CLI one-shots operate concurrently under the same
+/// principal without identity-claim conflicts. Authentication,
+/// authorization, and response routing are unchanged; only registry
+/// presence (and its revocation targeting) is skipped.
+///
 /// # Errors
 ///
 /// Returns IO errors when the relay transport or Hello/Request exchange fails.
@@ -785,5 +818,6 @@ pub fn request_relay(
         namespace.to_string(),
         session_id.to_string(),
     );
+    session.set_transient();
     session.request(request)
 }

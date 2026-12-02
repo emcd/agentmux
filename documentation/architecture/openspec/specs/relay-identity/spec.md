@@ -229,7 +229,10 @@ carrier when a principal is revoked. Each event SHALL carry the
 `principal_id` and the timestamp of revocation.
 
 When a principal is revoked or expires, the relay SHALL tear down every relay
-session bound to that principal. Before closing the connection the relay
+session bound to that principal, except transient (non-claiming) connections
+per approved decision 0006: a transient connection holds no registry claim
+and its in-flight request handling follows that exception rather than this
+teardown. Before closing the connection the relay
 SHALL emit a typed error response frame carrying the appropriate error code:
 - `runtime_identity_revoked` when the principal was explicitly revoked.
 - `runtime_identity_expired` when the principal's `expires_at` was reached.

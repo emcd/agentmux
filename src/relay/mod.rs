@@ -737,12 +737,15 @@ pub(in crate::relay) fn dispatch_discovery(
 /// `change psk`, peer credential install), which mutates the relay-level principal store and has no
 /// bundle context. `requester_principal_id` is the full claimed identity of the
 /// caller, used to resolve operator authorization relay-wide.
+/// `requester_stream_id` identifies the requesting stream so a self-rotation
+/// exempts only its own claim; `None` exempts nothing.
 pub(in crate::relay) fn dispatch_identity_admin(
     delivery: &Arc<DeliveryContext>,
     request: RelayRequest,
     configuration_roots: &ConfigurationRoots,
     state_root: &Path,
     requester_principal_id: &str,
+    requester_stream_id: Option<&str>,
     identity_admin_lock: &std::sync::Mutex<()>,
 ) -> RelayResponse {
     // Serialize the whole load/stage/persist/rename transaction at relay scope.
@@ -775,6 +778,7 @@ pub(in crate::relay) fn dispatch_identity_admin(
         configuration_roots,
         state_root,
         requester_principal_id,
+        requester_stream_id,
     ) {
         Ok(value) => value,
         Err(error) => RelayResponse::Error { error },

@@ -41,6 +41,25 @@ struct CatalogEntry {
     hosting_intent: HostingIntent,
 }
 
+/// Map state guarded by one lock so a bundle lookup and its lifecycle epoch
+/// read as one atomic snapshot: a watcher transition (epoch bump plus entry
+/// replacement or removal) under the write guard can neither slip between a
+/// Hello's lookup and its epoch capture nor the reverse.
+#[derive(Default)]
+struct CatalogState {
+    bundles: HashMap<String, CatalogEntry>,
+    /// Lifecycle generation per bundle name, bumped on every watcher unload
+    /// and reload that tears sessions down. Removal keeps the counter as a
+    /// tombstone so an unload-then-reload cycle cannot reuse an epoch a live
+    /// binding captured.
+    lifecycle_epochs: HashMap<String, u64>,
+    /// Reloads with a published transition whose teardown/startup has not
+    /// committed yet. A fresh Hello resolving after the sweep but before the
+    /// commit observes the new epoch, so the epoch alone cannot refuse it;
+    /// first-request admission also refuses while the flag is set.
+    reload_in_flight: HashSet<String>,
+}
+
 /// Shared, mutable map from configured bundle name to its [`CatalogEntry`]
 /// (resolved runtime paths plus host-level state). Cloned by reference (`Arc`)
 /// across all connection workers so each accepted connection can look up its
@@ -53,7 +72,7 @@ struct CatalogEntry {
 /// guard before returning, so the `await_holding_lock` lint is never tripped.
 #[derive(Clone, Default)]
 pub struct BundleCatalog {
-    bundles: Arc<RwLock<HashMap<String, CatalogEntry>>>,
+    state: Arc<RwLock<CatalogState>>,
 }
 
 impl std::fmt::Debug for BundleCatalog {
@@ -102,7 +121,11 @@ impl BundleCatalog {
             })
             .collect();
         Self {
-            bundles: Arc::new(RwLock::new(bundles)),
+            state: Arc::new(RwLock::new(CatalogState {
+                bundles,
+                lifecycle_epochs: HashMap::new(),
+                reload_in_flight: HashSet::new(),
+            })),
         }
     }
 
@@ -112,9 +135,32 @@ impl BundleCatalog {
         &self,
         bundle_name: &str,
     ) -> Option<BundleRuntimePaths> {
-        self.read()
-            .get(bundle_name)
-            .map(|entry| entry.paths.clone())
+        self.lookup_with_epoch(bundle_name).0
+    }
+
+    /// Returns the runtime paths with the bundle's lifecycle epoch and
+    /// reload-in-flight flag as one atomic snapshot: the epoch the watcher's
+    /// unload/reload transitions bump, and whether a reload transition is
+    /// published but uncommitted. A missing bundle yields its tombstone epoch
+    /// (or zero when the name was never loaded) so an unload-then-reload
+    /// cycle cannot replay an epoch a live binding captured.
+    pub(super) fn lookup_with_epoch(
+        &self,
+        bundle_name: &str,
+    ) -> (Option<BundleRuntimePaths>, u64, bool) {
+        let state = self.read();
+        (
+            state
+                .bundles
+                .get(bundle_name)
+                .map(|entry| entry.paths.clone()),
+            state
+                .lifecycle_epochs
+                .get(bundle_name)
+                .copied()
+                .unwrap_or(0),
+            state.reload_in_flight.contains(bundle_name),
+        )
     }
 
     /// Returns a snapshot of every currently loaded bundle's paths. Used by the
@@ -123,6 +169,7 @@ impl BundleCatalog {
     /// replay relay-wide UI snapshots across every loaded bundle.
     pub fn snapshot(&self) -> Vec<BundleRuntimePaths> {
         self.read()
+            .bundles
             .values()
             .map(|entry| entry.paths.clone())
             .collect()
@@ -136,7 +183,7 @@ impl BundleCatalog {
     /// with the wiring surface that is its only reader.
     #[cfg(feature = "experimental-public-send")]
     pub(in crate::relay) fn same_identity_as(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.bundles, &other.bundles)
+        Arc::ptr_eq(&self.state, &other.state)
     }
 
     /// Removes a bundle from the registry in place. Bundles that fail
@@ -147,13 +194,13 @@ impl BundleCatalog {
     /// the shared identity.
     #[cfg(feature = "experimental-public-send")]
     pub(crate) fn remove_bundle(&self, bundle_name: &str) {
-        self.write().remove(bundle_name);
+        self.write().bundles.remove(bundle_name);
     }
 
     /// Returns the set of currently loaded bundle names. Used by the watcher to
     /// diff the loaded set against the on-disk set during reconciliation.
     pub(super) fn loaded_bundle_names(&self) -> HashSet<String> {
-        self.read().keys().cloned().collect()
+        self.read().bundles.keys().cloned().collect()
     }
 
     /// Inserts or replaces a loaded bundle with an explicit hosting intent. Held
@@ -167,7 +214,7 @@ impl BundleCatalog {
         hosting_intent: HostingIntent,
     ) {
         let bundle_name = paths.bundle_name.clone();
-        self.write().insert(
+        self.write().bundles.insert(
             bundle_name,
             CatalogEntry {
                 paths,
@@ -176,14 +223,64 @@ impl BundleCatalog {
         );
     }
 
-    /// Removes a loaded bundle, returning its paths when present. Held by the
-    /// watcher's write side when a bundle file disappears. Dropping the entry
-    /// also drops any operator down intent recorded for it.
-    pub(super) fn remove(
+    /// Begins a watcher reload: bumps the lifecycle epoch, replaces the
+    /// entry (preserving intent), and marks the reload in flight, all under
+    /// one write guard. Held before the sweep so every waiter published
+    /// after this point carries the new epoch, and first-request admission
+    /// refuses while the flag is set — including fresh Hellos that resolve
+    /// after the sweep but before the commit.
+    pub(super) fn begin_reload_transition(&self, paths: BundleRuntimePaths) {
+        let mut state = self.write();
+        let bundle_name = paths.bundle_name.clone();
+        let hosting_intent = state
+            .bundles
+            .get(&bundle_name)
+            .map(|entry| entry.hosting_intent)
+            .unwrap_or(HostingIntent::Run);
+        state.bundles.insert(
+            bundle_name.clone(),
+            CatalogEntry {
+                paths,
+                hosting_intent,
+            },
+        );
+        bump_epoch(&mut state, &bundle_name);
+        state.reload_in_flight.insert(bundle_name);
+    }
+
+    /// Commits a begun reload: clears the in-flight flag. The entry was
+    /// replaced at begin; a fresh Hello after this point binds the committed
+    /// generation and dispatches.
+    pub(super) fn end_reload_transition(&self, bundle_name: &str) {
+        self.write().reload_in_flight.remove(bundle_name);
+    }
+
+    /// Aborts a begun reload: removes the entry while bumping its epoch and
+    /// clearing the in-flight flag, all under one write guard. A Hello that
+    /// resolved before the abort fails admission on the removal; one that
+    /// arrives after fails fast at lookup.
+    pub(super) fn abort_reload_transition(
         &self,
         bundle_name: &str,
     ) -> Option<BundleRuntimePaths> {
-        self.write().remove(bundle_name).map(|entry| entry.paths)
+        let mut state = self.write();
+        bump_epoch(&mut state, bundle_name);
+        state.reload_in_flight.remove(bundle_name);
+        state.bundles.remove(bundle_name).map(|entry| entry.paths)
+    }
+
+    /// Removes a loaded bundle while bumping its lifecycle epoch under the
+    /// same write guard, keeping the counter as a tombstone. Held by the
+    /// watcher's unload path: a Hello that resolved the entry before the
+    /// transition captures the old epoch and its first request observes the
+    /// removal.
+    pub(super) fn remove_with_epoch_bump(
+        &self,
+        bundle_name: &str,
+    ) -> Option<BundleRuntimePaths> {
+        let mut state = self.write();
+        bump_epoch(&mut state, bundle_name);
+        state.bundles.remove(bundle_name).map(|entry| entry.paths)
     }
 
     /// Records the operator's hosting intent on the bundle's catalog entry. Set
@@ -195,7 +292,7 @@ impl BundleCatalog {
         bundle_name: &str,
         hosting_intent: HostingIntent,
     ) {
-        if let Some(entry) = self.write().get_mut(bundle_name) {
+        if let Some(entry) = self.write().bundles.get_mut(bundle_name) {
             entry.hosting_intent = hosting_intent;
         }
     }
@@ -206,6 +303,7 @@ impl BundleCatalog {
     /// entries are `Hold` before promotion.
     pub(crate) fn is_held(&self, bundle_name: &str) -> bool {
         self.read()
+            .bundles
             .get(bundle_name)
             .is_some_and(|entry| entry.hosting_intent == HostingIntent::Hold)
     }
@@ -215,17 +313,27 @@ impl BundleCatalog {
     /// A poisoned lock means a writer panicked mid-update; the map itself stays
     /// internally consistent, so recovering the guard is preferable to
     /// propagating the panic to every connection handler that looks up a bundle.
-    fn read(&self) -> RwLockReadGuard<'_, HashMap<String, CatalogEntry>> {
-        self.bundles
+    fn read(&self) -> RwLockReadGuard<'_, CatalogState> {
+        self.state
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn write(&self) -> RwLockWriteGuard<'_, HashMap<String, CatalogEntry>> {
-        self.bundles
+    fn write(&self) -> RwLockWriteGuard<'_, CatalogState> {
+        self.state
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
+}
+
+/// Bumps a bundle's lifecycle epoch, saturating rather than wrapping so an
+/// epoch a live binding captured never compares equal again after overflow.
+fn bump_epoch(state: &mut CatalogState, bundle_name: &str) {
+    let epoch = state
+        .lifecycle_epochs
+        .entry(bundle_name.to_string())
+        .or_insert(0);
+    *epoch = epoch.saturating_add(1);
 }
 
 #[cfg(test)]

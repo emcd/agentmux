@@ -38,7 +38,8 @@ use crate::relay::delivery::DeliveryContext;
 pub(super) mod eviction;
 pub(crate) use self::eviction::{
     evict_streams_for_bundle, notify_trusted_hosts_of_revocation,
-    revoke_streams_for_identity,
+    revoke_streams_for_identity, revoke_streams_for_identity_except,
+    track_transient_waiter, untrack_transient_waiter,
 };
 
 // Bounded write timeout for relay-to-client writes. A stalled client whose
@@ -50,11 +51,16 @@ const RELAY_CONNECTION_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Hello handshake frame. Identity is fully described by `principal_id`
 /// (`<id>@<namespace>` form); `identity_token` is the presented credential
 /// (a raw PSK, or the `"socket-trust"` sentinel for unprovisioned sessions).
+/// `transient` asks the relay not to claim a live identity for the
+/// connection (one-shot CLI use); absent on old clients, where it defaults
+/// to claiming, preserving current behavior.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(super) struct HelloFrame {
     pub(super) schema_version: String,
     pub(super) principal_id: String,
     pub(super) identity_token: String,
+    #[serde(default)]
+    pub(super) transient: bool,
 }
 
 /// How a unified registry entry came to exist.
@@ -90,6 +96,10 @@ pub(super) struct StreamRegistration {
     /// session principals, or the full `principal_id` for relay-wide principals.
     requester_session: String,
     pub(super) stream_id: String,
+    /// Transient (non-claiming) registrations are never published to the
+    /// registry: they carry connection identity for attribution without
+    /// holding the domain's single live claim.
+    transient: bool,
 }
 
 impl StreamRegistration {
@@ -104,6 +114,13 @@ impl StreamRegistration {
     /// relay-wide principals, which carry no connection bundle binding.
     pub(super) fn namespace(&self) -> Option<&str> {
         self.bound_namespace.as_deref()
+    }
+
+    /// Whether this registration skipped the live-identity claim: a
+    /// one-shot connection whose requests are authorized and attributed
+    /// exactly like a claimed one, but which holds no registry entry.
+    pub(super) fn is_transient(&self) -> bool {
+        self.transient
     }
 }
 
@@ -141,6 +158,8 @@ enum IncomingEnvelope {
         schema_version: String,
         principal_id: String,
         identity_token: String,
+        #[serde(default)]
+        transient: bool,
     },
     Request {
         #[serde(default)]
@@ -234,9 +253,23 @@ impl RegistryEntry {
     }
 }
 
+/// A bundle-scoped transient (non-claiming) connection tracked for bundle
+/// lifecycle eviction. Transient connections hold no registry entry, so the
+/// claim-based selectors never match them — but their Hello-time binding is
+/// stale after an unload/reload all the same. Each waiter carries the
+/// writer and teardown signal needed to deliver the same typed eviction
+/// frame a claiming connection receives.
+#[derive(Clone, Debug)]
+pub(super) struct TransientWaiter {
+    namespace: String,
+    writer: SharedStreamWriter,
+    revoke: StreamRevokeSignal,
+}
+
 #[derive(Default)]
 pub(crate) struct StreamRegistry {
     pub(super) entries: Mutex<HashMap<String, RegistryEntry>>,
+    pub(super) transient_waiters: Mutex<HashMap<String, TransientWaiter>>,
 }
 
 /// Parses a qualified `principal_id` into `(session_id, namespace, class)`.
@@ -260,10 +293,12 @@ pub(super) fn parse_incoming_frame(
             schema_version,
             principal_id,
             identity_token,
+            transient,
         } => Ok(IncomingFrame::Hello(HelloFrame {
             schema_version,
             principal_id,
             identity_token,
+            transient,
         })),
         IncomingEnvelope::Request {
             request_id,
@@ -456,7 +491,13 @@ pub(super) fn register_stream(
             );
         }
     }
-    let stream_id = Uuid::new_v4().to_string();
+    let (stream_id, registration) = new_registration(
+        principal_id,
+        principal_class,
+        session_id.clone(),
+        namespace.clone(),
+        false,
+    );
     match entries.get_mut(principal_id) {
         Some(entry) => {
             entry.stream_id = Some(stream_id.clone());
@@ -485,6 +526,44 @@ pub(super) fn register_stream(
             );
         },
     }
+    Ok(RegisterStreamOutcome::Registered(registration))
+}
+
+/// Builds a live registration handle without publishing it to the
+/// registry and without any identity-claim check: the transient
+/// (one-shot) counterpart to [`register_stream`]. The caller has
+/// already verified the identity; the returned handle carries exactly
+/// the same attribution a claimed registration would, minus the
+/// registry entry — so a one-shot CLI never contends with a
+/// persistent holder's live claim.
+pub(super) fn build_transient_registration(
+    principal_id: &str,
+) -> Result<StreamRegistration, io::Error> {
+    let (session_id, namespace, principal_class) =
+        parse_principal_parts(principal_id).ok_or_else(|| {
+            io::Error::other("hello principal_id is not a qualified principal")
+        })?;
+    let (_, registration) = new_registration(
+        principal_id,
+        principal_class,
+        session_id,
+        namespace,
+        true,
+    );
+    Ok(registration)
+}
+
+/// Assembles the registration handle (and its fresh stream id) from
+/// parsed identity parts. Single definition shared by the claiming
+/// and transient paths so both attribute identically.
+fn new_registration(
+    principal_id: &str,
+    principal_class: PrincipalType,
+    session_id: String,
+    namespace: String,
+    transient: bool,
+) -> (String, StreamRegistration) {
+    let stream_id = Uuid::new_v4().to_string();
     let bound_namespace =
         (principal_class == PrincipalType::Session).then(|| namespace.clone());
     let requester_session = if principal_class == PrincipalType::Session {
@@ -492,12 +571,16 @@ pub(super) fn register_stream(
     } else {
         principal_id.to_string()
     };
-    Ok(RegisterStreamOutcome::Registered(StreamRegistration {
-        principal_id: principal_id.to_string(),
-        bound_namespace,
-        requester_session,
-        stream_id,
-    }))
+    (
+        stream_id.clone(),
+        StreamRegistration {
+            principal_id: principal_id.to_string(),
+            bound_namespace,
+            requester_session,
+            stream_id,
+            transient,
+        },
+    )
 }
 
 #[derive(Clone, Debug)]

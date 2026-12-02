@@ -23,10 +23,14 @@ use super::super::{
 };
 use super::framing::dispatch_on_blocking_pool;
 use super::helpers::{
-    full_requester_principal_id, resolve_namespace_routing_bundle,
+    check_transient_bundle_lifecycle, full_requester_principal_id,
+    resolve_namespace_routing_bundle,
 };
 use super::serve::{
     ConnectionBinding, FrameContext, FrameOutcome, RegistrationGuard,
+};
+use crate::relay::test_hooks::{
+    TransientHelloParkPoint, park_transient_hello_if_armed,
 };
 
 /// Routes one request frame and writes its response.
@@ -36,7 +40,7 @@ pub(super) async fn handle_request(
     request: RelayRequest,
     frame: &FrameContext<'_>,
     guard: &RegistrationGuard,
-    binding: &ConnectionBinding,
+    binding: &mut ConnectionBinding,
 ) -> Result<FrameOutcome, io::Error> {
     let writer = frame.writer;
     let bundle_catalog = &frame.context.bundle_catalog;
@@ -57,7 +61,88 @@ pub(super) async fn handle_request(
         )?;
         return Ok(FrameOutcome::Next);
     };
-    if !registration_is_current(&delivery, active_registration)? {
+    // Transient one-shot connections serve exactly one request frame:
+    // the counter below refuses seconds and pipelined repeats, and the
+    // credential-currency check re-verifies the presented credential
+    // against the current store record, since there is no registry
+    // entry whose revocation could terminate them instead.
+    if active_registration.is_transient() {
+        if binding.transient_requests_served > 0 {
+            let error = relay_error(
+                "validation_transient_complete",
+                "transient connection already served its single request; open a new connection",
+                Some(json!({
+                    "principal_id":
+                        active_registration.requester_session_id(),
+                })),
+            );
+            write_stream_frame_to_writer(
+                writer,
+                OutgoingFrame::Response {
+                    request_id: request_id.as_deref(),
+                    response: &RelayResponse::Error { error },
+                },
+            )?;
+            return Ok(FrameOutcome::Stop);
+        }
+        binding.transient_requests_served = 1;
+        // A bundle-scoped transient binds its bundle at Hello; a watcher
+        // unload/reload afterwards either evicts the tracked waiter or —
+        // when the transition lands between binding resolution and waiter
+        // publication — is missed entirely. The lifecycle epoch captured
+        // atomically with the Hello lookup is re-checked here so the old
+        // binding cannot dispatch: a waiter published past the sweep still
+        // carries the outgoing generation. A reload transition published
+        // but uncommitted is refused the same way: a fresh Hello resolving
+        // after the sweep but before the commit observes the new epoch, so
+        // the epoch check alone cannot catch it.
+        //
+        // Deterministic ordering seam (tests only): when a park is armed
+        // for this bundle, pause before the check so the test can complete
+        // the transition with a ready request buffered. Pure rendezvous:
+        // the hook initiates nothing.
+        if let Some(bound) = binding.bound_bundle.as_ref() {
+            park_transient_hello_if_armed(
+                frame.state_root.as_ref(),
+                bound.bundle_name.as_str(),
+                TransientHelloParkPoint::BeforeAdmission,
+            );
+            if let Some(error) = check_transient_bundle_lifecycle(
+                bundle_catalog,
+                bound,
+                binding.bound_bundle_epoch,
+            ) {
+                write_stream_frame_to_writer(
+                    writer,
+                    OutgoingFrame::Response {
+                        request_id: request_id.as_deref(),
+                        response: &RelayResponse::Error { error },
+                    },
+                )?;
+                return Ok(FrameOutcome::Stop);
+            }
+        }
+        if let Some(presented) = binding.credential_hash.as_deref()
+            && let Err(error) =
+                super::super::identity::verify_transient_credential_currency(
+                    frame.state_root.as_ref(),
+                    active_registration.principal_id.as_str(),
+                    presented,
+                )
+        {
+            write_stream_frame_to_writer(
+                writer,
+                OutgoingFrame::Response {
+                    request_id: request_id.as_deref(),
+                    response: &RelayResponse::Error { error },
+                },
+            )?;
+            return Ok(FrameOutcome::Stop);
+        }
+    }
+    if !active_registration.is_transient()
+        && !registration_is_current(&delivery, active_registration)?
+    {
         let error = relay_error(
             "validation_stale_stream_binding",
             "stream binding has been replaced by a newer hello registration",
@@ -88,6 +173,7 @@ pub(super) async fn handle_request(
     ) {
         let requester_principal_id =
             full_requester_principal_id(active_registration);
+        let requester_stream_id = active_registration.stream_id.clone();
         let response = {
             let configuration_roots = Arc::clone(frame.configuration_roots);
             let state_root = Arc::clone(frame.state_root);
@@ -101,6 +187,7 @@ pub(super) async fn handle_request(
                     &configuration_roots,
                     &state_root,
                     requester_principal_id.as_str(),
+                    Some(requester_stream_id.as_str()),
                     &identity_admin_lock,
                 )
             })

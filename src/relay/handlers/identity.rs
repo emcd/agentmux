@@ -25,7 +25,7 @@ use crate::relay::identity::{
 };
 use crate::relay::stream::{
     RelayStreamEvent, notify_trusted_hosts_of_revocation,
-    revoke_streams_for_identity,
+    revoke_streams_for_identity, revoke_streams_for_identity_except,
 };
 use crate::relay::test_hooks::fault_aware_rollback_persist;
 use crate::relay::{
@@ -233,6 +233,7 @@ pub(in crate::relay) fn handle_change_psk(
     configuration_roots: &ConfigurationRoots,
     state_root: &Path,
     requester_principal_id: &str,
+    requester_stream_id: Option<&str>,
     principal_id: String,
     destination: CredentialDestination,
 ) -> Result<RelayResponse, RelayError> {
@@ -337,6 +338,7 @@ pub(in crate::relay) fn handle_change_psk(
                         delivery,
                         principal_id.as_str(),
                         "",
+                        None,
                     );
                 emit_inscription(
                     "relay.identity.psk_rotate_failed",
@@ -368,6 +370,7 @@ pub(in crate::relay) fn handle_change_psk(
                         delivery,
                         principal_id.as_str(),
                         "",
+                        None,
                     );
                 emit_inscription(
                     "relay.identity.psk_rotated",
@@ -414,6 +417,7 @@ pub(in crate::relay) fn handle_change_psk(
                             delivery,
                             principal_id.as_str(),
                             "",
+                            None,
                         );
                     emit_inscription(
                         "relay.identity.psk_rotate_failed",
@@ -430,21 +434,16 @@ pub(in crate::relay) fn handle_change_psk(
         },
     };
 
-    // Revoke any live connection still holding the rotated credential. The
-    // store update alone keeps an already-authenticated session alive until it
-    // reconnects; this force-disconnects it so rotation takes effect at once.
-    //
-    // The requester's own connection is exempt. Its teardown signal is observed
-    // by the connection's frame loop while this handler is still running on the
-    // blocking pool, so the loop exits and discards the response this call is
-    // about to return -- taking the only copy of the new PSK with it when the
-    // destination is Response. Excluding it cannot leave some other session
-    // alive on the prior credential: the stream registry keys one entry per
-    // `principal_id`, so a self-rotation's only possible match is the requester.
+    // Revoke live holders of the rotated credential so rotation takes effect
+    // at once. Only the requesting stream is exempt (its teardown would
+    // discard the Response-destination PSK this call returns); a transient
+    // self-rotation holds no entry, so a coexisting claiming holder for the
+    // same principal is still revoked.
     let (revoked_connections, notified_hosts) = revoke_superseded_credential(
         delivery,
         principal_id.as_str(),
         requester_principal_id,
+        requester_stream_id,
     );
     emit_inscription(
         "relay.identity.psk_rotated",
@@ -881,15 +880,13 @@ pub(in crate::relay) fn is_credential_uncertain(error: &RelayError) -> bool {
 
 /// Tears down live sessions holding a superseded credential and notifies
 /// watching trusted hosts, returning `(revoked_connections, notified_hosts)`.
-///
-/// Shared by the rotation success path and the compensation-failure path, where
-/// the rotated hash may still be effective and sessions on the old credential
-/// must not linger. The requester's own connection is exempt (see the rotation
-/// success path for why excluding it is safe).
+/// On a self-rotation only the requesting stream is exempt; any other
+/// claiming holder for the same principal is still revoked.
 pub(in crate::relay) fn revoke_superseded_credential(
     delivery: &Arc<DeliveryContext>,
     principal_id: &str,
     requester_principal_id: &str,
+    requester_stream_id: Option<&str>,
 ) -> (usize, usize) {
     let revoked_frame = RelayResponse::Error {
         error: relay_error(
@@ -899,7 +896,12 @@ pub(in crate::relay) fn revoke_superseded_credential(
         ),
     };
     let revoked_connections = if requester_principal_id == principal_id {
-        0
+        revoke_streams_for_identity_except(
+            delivery,
+            principal_id,
+            &revoked_frame,
+            requester_stream_id,
+        )
     } else {
         revoke_streams_for_identity(delivery, principal_id, &revoked_frame)
     };
