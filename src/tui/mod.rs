@@ -7,6 +7,7 @@ mod render;
 mod state;
 mod status;
 mod target;
+pub mod theme;
 pub mod workbench;
 
 use std::time::Duration;
@@ -42,6 +43,7 @@ pub use target::{
     autocomplete_recipient_input, merge_tui_targets,
     parse_tui_target_identifier, sender_bound_bundle,
 };
+pub use theme::{Role, Theme, ThemeName};
 
 struct TerminalRestoreGuard;
 

@@ -8,7 +8,7 @@ use crossterm::event::{KeyCode, KeyModifiers};
 use agentmux::{
     runtime::error::RuntimeError,
     tui::{
-        TuiLaunchOptions,
+        Theme, TuiLaunchOptions,
         workbench::{Workbench, WorkbenchPickerColumn},
     },
 };
@@ -127,6 +127,7 @@ fn bundle_picker_enter_with_no_available_bundles_returns_validation_error() {
         look_lines: None,
         available_bundles: Vec::new(),
         bindings: None,
+        theme: Theme::default(),
     });
     state
         .dispatch_event(key_event(KeyCode::F(5), KeyModifiers::NONE))

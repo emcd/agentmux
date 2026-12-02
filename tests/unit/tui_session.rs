@@ -4,8 +4,8 @@ use std::fs;
 use agentmux::{
     configuration::TuiConfiguration,
     runtime::tui_session::{
-        load_active_tui_configuration, resolve_tui_launch_identity,
-        resolve_tui_session_identity,
+        load_active_tui_configuration, load_ui_theme,
+        resolve_tui_launch_identity, resolve_tui_session_identity,
     },
 };
 use tempfile::TempDir;
@@ -434,4 +434,71 @@ policy = "default"
     // from the base file.
     assert_eq!(resolved.namespace, "root-bundle");
     assert_eq!(resolved.session_id, "override@GLOBAL");
+}
+
+fn write_ui_text(configuration_root: &std::path::Path, body: &str) {
+    fs::write(configuration_root.join("ui.toml"), body)
+        .expect("write ui.toml");
+}
+
+/// The launch seam resolves a configured theme from a real ui.toml:
+/// absent selects the default, a built-in name selects that theme.
+#[test]
+fn launch_theme_defaults_without_ui_toml() {
+    let temporary = TempDir::new().expect("temporary");
+    let theme = load_ui_theme(&ConfigurationRoots::single(temporary.path()))
+        .expect("missing ui.toml must resolve to the default theme");
+    assert_eq!(theme.name(), "default");
+}
+
+/// A named built-in survives the trip from file text to launch option.
+#[test]
+fn launch_theme_reads_contrast_from_ui_toml() {
+    let temporary = TempDir::new().expect("temporary");
+    write_ui_text(temporary.path(), "theme = \"contrast\"\n");
+    let theme = load_ui_theme(&ConfigurationRoots::single(temporary.path()))
+        .expect("contrast must resolve");
+    assert_eq!(theme.name(), "contrast");
+}
+
+/// Unknown and blank theme names fail at launch with the built-ins named.
+#[test]
+fn launch_theme_refuses_unknown_and_blank() {
+    for body in ["theme = \"midnight\"\n", "theme = \"   \"\n"] {
+        let temporary = TempDir::new().expect("temporary");
+        write_ui_text(temporary.path(), body);
+        let error =
+            load_ui_theme(&ConfigurationRoots::single(temporary.path()))
+                .expect_err("bad theme must fail at launch");
+        let rendered = error.to_string();
+        assert!(
+            rendered.contains("default") && rendered.contains("contrast"),
+            "error lists the built-ins: {rendered}"
+        );
+    }
+}
+
+/// One-shot commands that never consume the theme are unaffected by a bad
+/// one: session resolution reads the same file and must still succeed. This
+/// pins the caller boundary — theme validation lives at the TUI launch and
+/// config-check edges, not in the shared loader.
+#[test]
+fn session_resolution_ignores_unknown_theme() {
+    let temporary = TempDir::new().expect("temporary");
+    write_policies(temporary.path(), &["default"]);
+    write_users(
+        temporary.path(),
+        "default-session = \"user@GLOBAL\"\n\n[[sessions]]\nid = \"user@GLOBAL\"\npolicy = \"default\"\n\n[sessions.ui]\n",
+    );
+    write_ui_text(
+        temporary.path(),
+        "default-bundle = \"agentmux\"\ntheme = \"midnight\"\n",
+    );
+    let resolved = resolve_tui_session_identity(
+        &ConfigurationRoots::single(temporary.path()),
+        Some("agentmux"),
+        None,
+    )
+    .expect("session resolution must ignore the theme");
+    assert_eq!(resolved.session_id, "user@GLOBAL");
 }

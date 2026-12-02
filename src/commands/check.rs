@@ -20,6 +20,7 @@ use crate::{
         BUNDLE_EXTENSION, BUNDLES_DIRECTORY, ConfigurationError,
         bundle_directory_layers, effective_bundle_definitions,
         load_ui_configuration, supplied_root_configuration_sources,
+        ui_configuration_path, validated_ui_theme,
     },
     relay::{
         RelayError, load_relay_runtime_configuration,
@@ -170,6 +171,20 @@ fn check_configuration(arguments: &[String]) -> Result<(), RuntimeError> {
     // report above already named the physical copy the lookup selected.
     let ui_configuration = load_ui_configuration(&roots.configuration_roots)
         .map_err(configuration_error_to_runtime)?;
+
+    // The theme name is validated here rather than in the loader, so the
+    // loader stays silent about a key most of its readers never consume while
+    // pre-flight still judges it exactly as TUI startup would. One-shot
+    // commands that only read neighboring keys are unaffected by construction.
+    if let Some(name) = ui_configuration
+        .as_ref()
+        .and_then(|configuration| configuration.theme.as_deref())
+    {
+        let path = ui_configuration_path(&roots.configuration_roots)
+            .map_err(configuration_error_to_runtime)?;
+        validated_ui_theme(&path, name)
+            .map_err(configuration_error_to_runtime)?;
+    }
 
     // Reported, and deliberately not added to `findings`, which answers for the
     // exit status. An operator may intend a displacement — declaring the chord

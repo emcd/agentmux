@@ -27,6 +27,7 @@ use super::actions::{
 };
 use super::keyboard::KeyboardEnhancement;
 use super::status::BundleStatusDisplay;
+use super::theme::Theme;
 
 const STATUS_HISTORY_MAXIMUM: usize = 6;
 const EVENT_HISTORY_MAXIMUM: usize = 64;
@@ -67,6 +68,13 @@ pub struct TuiLaunchOptions {
     /// Handing it in here is what makes it impossible to start a workbench that
     /// silently ignored a configuration the operator wrote.
     pub bindings: Option<BindingConfiguration>,
+    /// The theme in force for the run, resolved from the `ui.toml` selection
+    /// at startup and never changed afterwards.
+    ///
+    /// A launch option for the same reason as the bindings: rendering reads
+    /// it everywhere, and handing it in here makes an unconfigured default
+    /// impossible rather than a fallback scattered across renderers.
+    pub theme: Theme,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -179,6 +187,8 @@ pub(crate) struct AppState {
     /// The bindings in force: what the operator configured over what ships.
     /// Dispatch resolves against this, and generated presentation reads it.
     pub bindings: EffectiveBindings,
+    /// The theme in force: every color in rendering resolves through it.
+    pub theme: Theme,
     pub to_field: String,
     to_cursor_index: usize,
     pub message_field: String,
@@ -224,6 +234,7 @@ impl AppState {
             look_lines,
             available_bundles,
             bindings,
+            theme,
         } = options;
         let relay_stream = RelayStreamSession::new(
             relay_socket.clone(),
@@ -255,6 +266,7 @@ impl AppState {
             focus: FocusField::To,
             keyboard_enhancement: KeyboardEnhancement::default(),
             binding_configuration: bindings,
+            theme,
             // Replaced immediately below, once `self` exists to read the two
             // halves the table is built from.
             bindings: EffectiveBindings::default(),
@@ -431,4 +443,32 @@ fn is_relay_unavailable_error(source: &io::Error) -> bool {
             | io::ErrorKind::ConnectionAborted
             | io::ErrorKind::BrokenPipe
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::Theme;
+    use super::*;
+
+    fn launch_options(theme_name: &str) -> TuiLaunchOptions {
+        TuiLaunchOptions {
+            namespace: "agentmux".to_string(),
+            sender_session: "tui".to_string(),
+            relay_socket: std::path::PathBuf::from(
+                "/tmp/agentmux-theme-state-test-relay.sock",
+            ),
+            look_lines: None,
+            available_bundles: vec!["agentmux".to_string()],
+            bindings: None,
+            theme: Theme::named(theme_name).expect("built-in theme"),
+        }
+    }
+
+    #[test]
+    fn app_state_keeps_the_launched_theme() {
+        for name in ["default", "contrast"] {
+            let state = AppState::new(launch_options(name));
+            assert_eq!(state.theme.name(), name);
+        }
+    }
 }

@@ -930,3 +930,71 @@ fn check_configuration_rejects_unknown_subcommand() {
         "unexpected stderr: {stderr}"
     );
 }
+
+/// Pre-flight judges the `theme` key: an unknown name fails the check naming
+/// the built-ins, while a known one passes. This pins the intentional
+/// validation edge — one-shot commands ignore the key, but `check` and TUI
+/// launch refuse it.
+#[test]
+fn check_configuration_rejects_unknown_theme_naming_builtins() {
+    let temporary = TempDir::new().expect("temporary");
+    let (config_root, state_root) = config_and_state(&temporary);
+    write_bundle_configuration(&config_root, "alpha", None, &["a"]);
+    fs::write(config_root.join("ui.toml"), "theme = \"midnight\"\n")
+        .expect("write ui.toml");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_agentmux"))
+        .args([
+            "check",
+            "configuration",
+            "--configuration-directory",
+            config_root.to_str().expect("config root utf8"),
+            "--state-directory",
+            state_root.to_str().expect("state root utf8"),
+        ])
+        .output()
+        .expect("run agentmux check configuration");
+
+    assert!(
+        !output.status.success(),
+        "unknown theme must fail pre-flight"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let combined =
+        format!("{stderr}{}", String::from_utf8_lossy(&output.stdout));
+    for fragment in ["unknown theme", "midnight", "default", "contrast"] {
+        assert!(
+            combined.contains(fragment),
+            "pre-flight names the fault and the built-ins: {combined}"
+        );
+    }
+}
+
+/// A known theme passes pre-flight: the key is accepted, not merely ignored.
+#[test]
+fn check_configuration_accepts_known_theme() {
+    let temporary = TempDir::new().expect("temporary");
+    let (config_root, state_root) = config_and_state(&temporary);
+    write_bundle_configuration(&config_root, "alpha", None, &["a"]);
+    fs::write(config_root.join("ui.toml"), "theme = \"contrast\"\n")
+        .expect("write ui.toml");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_agentmux"))
+        .args([
+            "check",
+            "configuration",
+            "alpha",
+            "--configuration-directory",
+            config_root.to_str().expect("config root utf8"),
+            "--state-directory",
+            state_root.to_str().expect("state root utf8"),
+        ])
+        .output()
+        .expect("run agentmux check configuration");
+
+    assert!(
+        output.status.success(),
+        "known theme must pass pre-flight: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
