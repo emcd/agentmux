@@ -61,6 +61,24 @@ pub struct LookOperation {
     pub operation_bundle: Option<String>,
 }
 
+/// Typed raww operation for public dispatch: a single target session,
+/// raw text, and the explicit operation-bundle parameter driving
+/// bare-target fusion. The requester is the verified context itself,
+/// never a wire field; relay ingress stays on the socket path.
+#[derive(Clone, Debug)]
+#[cfg(feature = "experimental-public-send")]
+pub struct RawwOperation {
+    /// Raw target session as named by the caller; a bare name fuses
+    /// against the operation bundle, then the principal home.
+    pub target_session: String,
+    /// Raw text written to the target's input.
+    pub text: String,
+    /// Suppress the trailing Enter after dispatch.
+    pub no_enter: bool,
+    /// Explicit default namespace for a bare target session.
+    pub operation_bundle: Option<String>,
+}
+
 /// The domain-bound dispatch pair for public operations: the shared catalog and
 /// peer manager a runtime's dispatch resolves through, stapled to the
 /// owning delivery state.
@@ -453,6 +471,104 @@ pub fn dispatch_look(
         runtime.configuration_roots(),
         &wiring.catalog,
         Some(&principal),
+    ) {
+        Ok(value) => value,
+        Err(error) => super::RelayResponse::Error { error },
+    }
+}
+
+/// Public raww dispatch: verifies the caller's context, fuses the bare
+/// target session against the explicit operation bundle, and routes
+/// through the shared authorize-and-route spine into the async delivery
+/// queue. Available only under the `experimental-public-send` cutover
+/// feature; without it this symbol does not exist and no embedding host
+/// can reach the path.
+#[cfg(feature = "experimental-public-send")]
+pub fn dispatch_raww(
+    runtime: &RelayRuntime,
+    context: &VerifiedPrincipal,
+    wiring: &DispatchWiring,
+    operation: RawwOperation,
+) -> super::RelayResponse {
+    // Brand check first: the wiring's delivery must be this runtime's own.
+    // A wiring built for another domain — or a stale one from before a
+    // domain regeneration — is refused before any context check, routing,
+    // or admission work. There is deliberately no fallback pair.
+    if !std::sync::Arc::ptr_eq(runtime.delivery_context(), &wiring.delivery) {
+        return super::RelayResponse::Error {
+            error: crate::relay::relay_error(
+                "validation_wiring_runtime_mismatch",
+                "dispatch wiring was not built for this runtime",
+                None,
+            ),
+        };
+    }
+    if let Err(error) = check_context(runtime, context) {
+        return super::RelayResponse::Error { error };
+    }
+    if classify_principal_id(context.principal_id())
+        == Some(PrincipalType::Relay)
+    {
+        return super::RelayResponse::Error {
+            error: crate::relay::relay_error(
+                "validation_invalid_arguments",
+                "relay-ingress dispatch stays on the socket transport",
+                None,
+            ),
+        };
+    }
+    let home_namespace = context.home_namespace().to_string();
+    // Raww's blank-target rejection runs before fusion with the socket
+    // spine's exact error and details: a whitespace-only target would
+    // otherwise fuse into "@bundle" and surface a routing error instead.
+    // Authority gates (brand, context, ingress) already ran above.
+    if operation.target_session.trim().is_empty() {
+        return super::RelayResponse::Error {
+            error: crate::relay::relay_error(
+                "validation_invalid_params",
+                "target_session must be non-empty",
+                Some(serde_json::json!({
+                    "field": "target_session",
+                })),
+            ),
+        };
+    }
+    let fused = match super::routing::qualify_targets_for_dispatch(
+        std::slice::from_ref(&operation.target_session),
+        false,
+        operation.operation_bundle.as_deref(),
+        home_namespace.as_str(),
+    ) {
+        Ok(targets) => targets,
+        Err(error) => return super::RelayResponse::Error { error },
+    };
+    let Some(target_session) = fused.into_iter().next() else {
+        return super::RelayResponse::Error {
+            error: crate::relay::relay_error(
+                "internal_unexpected_failure",
+                "raww target fusion produced no target",
+                None,
+            ),
+        };
+    };
+    let request = super::RelayRequest::Raww {
+        request_id: None,
+        requester_session: context.principal_id().to_string(),
+        target_session,
+        text: operation.text,
+        no_enter: operation.no_enter,
+        on_behalf_of: None,
+    };
+    let principal = super::context::RequestPrincipal::from_verified(context);
+    match super::handlers::handle_raww_routed(
+        runtime.delivery_context(),
+        home_namespace.as_str(),
+        request,
+        runtime.configuration_roots(),
+        &wiring.catalog,
+        Some(&principal),
+        Some(wiring.peers.as_ref()),
+        None,
     ) {
         Ok(value) => value,
         Err(error) => super::RelayResponse::Error { error },
