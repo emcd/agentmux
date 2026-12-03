@@ -30,6 +30,7 @@ fn write_bundles_with_coder(
     coder: &str,
     look_scope: &str,
     raww_scope: &str,
+    list_scope: &str,
 ) {
     let configuration_root = temporary.path().join("conf");
     let bundles = configuration_root.join("bundles");
@@ -45,7 +46,7 @@ default = "default"
 id = "default"
 
 [policies.controls]
-list = "home"
+list = "{list_scope}"
 look = "{look_scope}"
 send = "{send_scope}"
 raww = "{raww_scope}"
@@ -121,7 +122,7 @@ pub(super) fn operation_fixture_with_coder(
     send_scope: &str,
     coder: &str,
 ) -> OperationFixture {
-    operation_fixture_full(send_scope, coder, "self", "self")
+    operation_fixture_full(send_scope, coder, "self", "self", "home")
 }
 
 /// Fixture variant with an explicit look scope: cross-bundle
@@ -132,7 +133,7 @@ pub(super) fn operation_fixture_with_look(
     coder: &str,
     look_scope: &str,
 ) -> OperationFixture {
-    operation_fixture_full(send_scope, coder, look_scope, "self")
+    operation_fixture_full(send_scope, coder, look_scope, "self", "home")
 }
 
 /// Fixture variant with an explicit raww scope: same-bundle writes
@@ -143,7 +144,18 @@ pub(super) fn operation_fixture_with_raww(
     coder: &str,
     raww_scope: &str,
 ) -> OperationFixture {
-    operation_fixture_full(send_scope, coder, "self", raww_scope)
+    operation_fixture_full(send_scope, coder, "self", raww_scope, "home")
+}
+
+/// Fixture variant with an explicit list scope: cross-bundle
+/// enumeration and the registry need `all`, while the default
+/// `home` keeps the denial tests meaningful.
+pub(super) fn operation_fixture_with_list(
+    send_scope: &str,
+    coder: &str,
+    list_scope: &str,
+) -> OperationFixture {
+    operation_fixture_full(send_scope, coder, "self", "self", list_scope)
 }
 
 fn operation_fixture_full(
@@ -151,10 +163,11 @@ fn operation_fixture_full(
     coder: &str,
     look_scope: &str,
     raww_scope: &str,
+    list_scope: &str,
 ) -> OperationFixture {
     let temporary = TempDir::new().expect("temporary directory");
     write_bundles_with_coder(
-        &temporary, send_scope, coder, look_scope, raww_scope,
+        &temporary, send_scope, coder, look_scope, raww_scope, list_scope,
     );
     let runtime = Arc::new(
         RelayRuntime::init(
