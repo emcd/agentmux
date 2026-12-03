@@ -29,6 +29,7 @@ fn write_bundles_with_coder(
     send_scope: &str,
     coder: &str,
     look_scope: &str,
+    raww_scope: &str,
 ) {
     let configuration_root = temporary.path().join("conf");
     let bundles = configuration_root.join("bundles");
@@ -47,6 +48,7 @@ id = "default"
 list = "home"
 look = "{look_scope}"
 send = "{send_scope}"
+raww = "{raww_scope}"
 "#
         ),
     )
@@ -119,7 +121,7 @@ pub(super) fn operation_fixture_with_coder(
     send_scope: &str,
     coder: &str,
 ) -> OperationFixture {
-    operation_fixture_full(send_scope, coder, "self")
+    operation_fixture_full(send_scope, coder, "self", "self")
 }
 
 /// Fixture variant with an explicit look scope: cross-bundle
@@ -130,16 +132,30 @@ pub(super) fn operation_fixture_with_look(
     coder: &str,
     look_scope: &str,
 ) -> OperationFixture {
-    operation_fixture_full(send_scope, coder, look_scope)
+    operation_fixture_full(send_scope, coder, look_scope, "self")
+}
+
+/// Fixture variant with an explicit raww scope: same-bundle writes
+/// need `home`, cross-bundle or cross-relay writes need `all`,
+/// while the default `self` keeps the denial tests meaningful.
+pub(super) fn operation_fixture_with_raww(
+    send_scope: &str,
+    coder: &str,
+    raww_scope: &str,
+) -> OperationFixture {
+    operation_fixture_full(send_scope, coder, "self", raww_scope)
 }
 
 fn operation_fixture_full(
     send_scope: &str,
     coder: &str,
     look_scope: &str,
+    raww_scope: &str,
 ) -> OperationFixture {
     let temporary = TempDir::new().expect("temporary directory");
-    write_bundles_with_coder(&temporary, send_scope, coder, look_scope);
+    write_bundles_with_coder(
+        &temporary, send_scope, coder, look_scope, raww_scope,
+    );
     let runtime = Arc::new(
         RelayRuntime::init(
             temporary.path().join("conf"),
