@@ -289,6 +289,11 @@ fn host_relay_watcher_evicts_waiting_transient_on_bundle_reload() {
             .relay_socket;
     let mut stream =
         UnixStream::connect(&socket).expect("connect relay socket");
+    // Arm the frame-wait bound up front: re-arming after the server closes
+    // the evicted connection fails the syscall with EINVAL on macOS.
+    stream
+        .set_read_timeout(Some(WATCHER_SIGNAL_WAIT_BUDGET))
+        .expect("arm frame-wait bound");
     let hello = json!({
         "frame": "hello",
         "schema_version": "1",
@@ -304,9 +309,6 @@ fn host_relay_watcher_evicts_waiting_transient_on_bundle_reload() {
         .expect("write transient hello");
     stream.flush().expect("flush hello");
     let reader_stream = stream.try_clone().expect("clone relay stream");
-    reader_stream
-        .set_read_timeout(Some(WATCHER_SIGNAL_WAIT_BUDGET))
-        .expect("set relay read timeout");
     let mut reader = BufReader::new(reader_stream);
     let ack = expect_watcher_signal(
         read_next_frame(&mut reader),
