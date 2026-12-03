@@ -36,6 +36,20 @@ fn setup(
     (temporary, configuration_roots, catalog, state_root)
 }
 
+/// Clones a connected stream for reading and arms the frame-wait bound
+/// immediately, before the server can close its end: re-arming after a
+/// server-initiated close fails the syscall with EINVAL on macOS while
+/// Linux lets it through, so every read bound is installed up front here
+/// and never re-armed afterwards. Setup errors stay loud: a fresh socket
+/// cannot be post-close.
+fn cloned_reader(stream: &UnixStream, context: &str) -> BufReader<UnixStream> {
+    let reader = stream.try_clone().expect(context);
+    reader
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("arm frame-wait bound");
+    BufReader::new(reader)
+}
+
 fn transient_hello(client: &mut UnixStream, principal_id: &str) {
     send_json(
         client,
@@ -83,12 +97,9 @@ fn error_code(frame: &serde_json::Value) -> &str {
 }
 
 /// Asserts the connection was torn down: the next read is EOF, not another
-/// frame and not a hang.
+/// frame and not a hang. The read bound was armed at connect time (see
+/// `cloned_reader`), so no syscall here can observe a post-close socket.
 fn expect_eof(reader: &mut BufReader<UnixStream>, context: &str) {
-    reader
-        .get_ref()
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .expect("set eof read timeout");
     let mut line = String::new();
     match reader.read_line(&mut line) {
         Ok(0) => {},
@@ -122,8 +133,7 @@ fn transient_hello_after_mid_hello_reload_is_refused_before_ack() {
         &state_root,
         catalog.clone(),
     );
-    let mut holder_reader =
-        BufReader::new(holder.try_clone().expect("clone holder stream"));
+    let mut holder_reader = cloned_reader(&holder, "clone holder stream");
     claiming_hello(&mut holder, &principal_id);
     assert_eq!(
         read_json(&mut holder_reader)["frame"],
@@ -145,7 +155,7 @@ fn transient_hello_after_mid_hello_reload_is_refused_before_ack() {
         &state_root,
         catalog.clone(),
     );
-    let mut reader = BufReader::new(client.try_clone().expect("clone stream"));
+    let mut reader = cloned_reader(&client, "clone stream");
     transient_hello(&mut client, &principal_id);
     reached
         .recv_timeout(Duration::from_secs(30))
@@ -205,8 +215,7 @@ fn transient_buffered_request_after_mid_hello_reload_is_refused_before_ack() {
         &state_root,
         catalog.clone(),
     );
-    let mut holder_reader =
-        BufReader::new(holder.try_clone().expect("clone holder stream"));
+    let mut holder_reader = cloned_reader(&holder, "clone holder stream");
     claiming_hello(&mut holder, &principal_id);
     assert_eq!(
         read_json(&mut holder_reader)["frame"],
@@ -225,7 +234,7 @@ fn transient_buffered_request_after_mid_hello_reload_is_refused_before_ack() {
         &state_root,
         catalog.clone(),
     );
-    let mut reader = BufReader::new(client.try_clone().expect("clone stream"));
+    let mut reader = cloned_reader(&client, "clone stream");
     transient_hello(&mut client, &principal_id);
     list_request(&mut client, "buffered-mid-hello-reload-1", bundle_name);
     reached
@@ -285,8 +294,7 @@ fn transient_hello_during_reload_is_refused_until_commit() {
         &state_root,
         catalog.clone(),
     );
-    let mut holder_reader =
-        BufReader::new(holder.try_clone().expect("clone holder stream"));
+    let mut holder_reader = cloned_reader(&holder, "clone holder stream");
     claiming_hello(&mut holder, &principal_id);
     assert_eq!(
         read_json(&mut holder_reader)["frame"],
@@ -315,7 +323,7 @@ fn transient_hello_during_reload_is_refused_until_commit() {
         &state_root,
         catalog.clone(),
     );
-    let mut reader = BufReader::new(client.try_clone().expect("clone stream"));
+    let mut reader = cloned_reader(&client, "clone stream");
     transient_hello(&mut client, &principal_id);
     let refusal = read_json(&mut reader);
     assert_eq!(refusal["frame"], "response");
@@ -358,7 +366,7 @@ fn transient_hello_after_reload_commit_dispatches() {
         &state_root,
         catalog.clone(),
     );
-    let mut reader = BufReader::new(client.try_clone().expect("clone stream"));
+    let mut reader = cloned_reader(&client, "clone stream");
     transient_hello(&mut client, &principal_id);
     assert_eq!(
         read_json(&mut reader)["frame"],
@@ -402,7 +410,7 @@ fn transient_hello_after_reload_abort_fails_fast() {
         &state_root,
         catalog.clone(),
     );
-    let mut reader = BufReader::new(client.try_clone().expect("clone stream"));
+    let mut reader = cloned_reader(&client, "clone stream");
     transient_hello(&mut client, &principal_id);
     let refusal = read_json(&mut reader);
     assert_eq!(
@@ -435,7 +443,7 @@ fn transient_ready_request_after_transition_is_refused_at_admission() {
         &state_root,
         catalog.clone(),
     );
-    let mut reader = BufReader::new(client.try_clone().expect("clone stream"));
+    let mut reader = cloned_reader(&client, "clone stream");
     transient_hello(&mut client, &principal_id);
     assert_eq!(
         read_json(&mut reader)["frame"],
