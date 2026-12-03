@@ -200,8 +200,7 @@ fn claiming_hello_still_conflicts_with_live_holder() {
     let relay_socket = RelayRuntimePaths::resolve(&state_root).relay_socket;
     let (holder, release) = spawn_claim_holder(&relay_socket, "user@GLOBAL");
 
-    let mut stream =
-        UnixStream::connect(&relay_socket).expect("connect relay socket");
+    let mut stream = connect_relay(&relay_socket, Duration::from_secs(10));
     let hello = serde_json::json!({
         "frame": "hello",
         "schema_version": "1",
@@ -212,9 +211,6 @@ fn claiming_hello_still_conflicts_with_live_holder() {
         .write_all(format!("{hello}\n").as_bytes())
         .expect("write claiming hello");
     stream.flush().expect("flush hello");
-    stream
-        .set_read_timeout(Some(Duration::from_secs(10)))
-        .expect("set read timeout");
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
     reader.read_line(&mut line).expect("read conflict response");
@@ -275,13 +271,24 @@ fn write_frame(stream: &mut UnixStream, value: &Value) {
     stream.flush().expect("flush frame");
 }
 
-/// Reads one framed JSON line with a bound so a missing reply fails
-/// the test instead of hanging it.
+/// Connects to the relay socket and arms the frame-wait bound immediately,
+/// before any frame is written. The bound must be installed while the
+/// socket is fresh: re-arming after the relay closed its end fails the
+/// syscall on macOS (`EINVAL`), while Linux lets it through — so arming
+/// once up front keeps setup errors loud and every later read bounded
+/// without racing a server-initiated close.
+fn connect_relay(relay_socket: &Path, timeout: Duration) -> UnixStream {
+    let stream =
+        UnixStream::connect(relay_socket).expect("connect relay socket");
+    stream
+        .set_read_timeout(Some(timeout))
+        .expect("arm frame-wait bound");
+    stream
+}
+
+/// Reads one framed JSON line. The socket carries the bound installed at
+/// connect time, so a missing reply fails the test instead of hanging it.
 fn read_frame(reader: &mut BufReader<UnixStream>) -> Value {
-    reader
-        .get_mut()
-        .set_read_timeout(Some(Duration::from_secs(10)))
-        .expect("set read timeout");
     let mut line = String::new();
     reader.read_line(&mut line).expect("read frame");
     serde_json::from_str(line.trim_end()).expect("decode frame")
@@ -336,8 +343,7 @@ fn transient_request_after_rotation_is_rejected() {
 
     // Hello transiently with the fresh credential, then rotate it out
     // from under the held connection.
-    let mut stream =
-        UnixStream::connect(&relay_socket).expect("connect relay socket");
+    let mut stream = connect_relay(&relay_socket, Duration::from_secs(10));
     write_frame(
         &mut stream,
         &json!({
@@ -400,8 +406,7 @@ fn transient_request_after_rotation_is_rejected() {
 
     // A fresh hello with the rotated credential works: the store is
     // consistent and only the stale connection was refused.
-    let mut fresh =
-        UnixStream::connect(&relay_socket).expect("connect relay socket");
+    let mut fresh = connect_relay(&relay_socket, Duration::from_secs(10));
     write_frame(
         &mut fresh,
         &json!({
@@ -453,7 +458,7 @@ fn transient_idle_connection_is_reaped_while_claiming_persists() {
 
     // Transient hello, then silence: the server must close the
     // connection once the idle bound lapses.
-    let mut idle = UnixStream::connect(&relay_socket).expect("connect");
+    let mut idle = connect_relay(&relay_socket, Duration::from_secs(10));
     write_frame(
         &mut idle,
         &json!({
@@ -473,10 +478,6 @@ fn transient_idle_connection_is_reaped_while_claiming_persists() {
         Some("hello_ack"),
         "transient hello is acknowledged"
     );
-    idle_reader
-        .get_mut()
-        .set_read_timeout(Some(Duration::from_secs(10)))
-        .expect("set read timeout");
     let mut line = String::new();
     match idle_reader.read_line(&mut line) {
         Ok(0) => {},
@@ -488,8 +489,7 @@ fn transient_idle_connection_is_reaped_while_claiming_persists() {
 
     // A claiming connection under the same timeout stays parked: the
     // bound applies to transient connections, not live claims.
-    let mut persistent =
-        UnixStream::connect(&relay_socket).expect("connect relay socket");
+    let mut persistent = connect_relay(&relay_socket, Duration::from_secs(3));
     write_frame(
         &mut persistent,
         &json!({
@@ -507,10 +507,6 @@ fn transient_idle_connection_is_reaped_while_claiming_persists() {
         Some("hello_ack"),
         "claiming hello must be acknowledged: {ack:?}"
     );
-    persistent_reader
-        .get_mut()
-        .set_read_timeout(Some(Duration::from_secs(3)))
-        .expect("set read timeout");
     // Drain spontaneous frames (the claiming hello earns its choices
     // snapshot event); the connection proves it stays parked when the
     // read then times out instead of hitting EOF.
@@ -544,8 +540,7 @@ fn transient_connection_refuses_second_request() {
     let host_child = boot_host(&config_root, &state_root, &inscriptions_root);
     let relay_socket = RelayRuntimePaths::resolve(&state_root).relay_socket;
 
-    let mut stream =
-        UnixStream::connect(&relay_socket).expect("connect relay socket");
+    let mut stream = connect_relay(&relay_socket, Duration::from_secs(10));
     write_frame(
         &mut stream,
         &json!({
@@ -594,10 +589,6 @@ fn transient_connection_refuses_second_request() {
     // The refusal closes the connection: a one-request contract leaves
     // nothing parked.
     let mut closed = String::new();
-    reader
-        .get_mut()
-        .set_read_timeout(Some(Duration::from_secs(10)))
-        .expect("set read timeout");
     match reader.read_line(&mut closed) {
         Ok(0) => {},
         other => panic!("connection must close after refusal: {other:?}"),
@@ -616,8 +607,7 @@ fn claimed_then_transient_hello_is_refused_and_claim_survives() {
     let host_child = boot_host(&config_root, &state_root, &inscriptions_root);
     let relay_socket = RelayRuntimePaths::resolve(&state_root).relay_socket;
 
-    let mut stream =
-        UnixStream::connect(&relay_socket).expect("connect relay socket");
+    let mut stream = connect_relay(&relay_socket, Duration::from_secs(10));
     write_frame(
         &mut stream,
         &json!({
@@ -658,8 +648,7 @@ fn claimed_then_transient_hello_is_refused_and_claim_survives() {
 
     // The original claim was released normally on close: a fresh
     // claiming hello succeeds instead of conflicting with a leak.
-    let mut fresh =
-        UnixStream::connect(&relay_socket).expect("connect relay socket");
+    let mut fresh = connect_relay(&relay_socket, Duration::from_secs(10));
     write_frame(
         &mut fresh,
         &json!({
@@ -689,8 +678,7 @@ fn transient_then_claiming_hello_is_refused_without_retention() {
     let host_child = boot_host(&config_root, &state_root, &inscriptions_root);
     let relay_socket = RelayRuntimePaths::resolve(&state_root).relay_socket;
 
-    let mut stream =
-        UnixStream::connect(&relay_socket).expect("connect relay socket");
+    let mut stream = connect_relay(&relay_socket, Duration::from_secs(10));
     write_frame(
         &mut stream,
         &json!({
@@ -730,8 +718,7 @@ fn transient_then_claiming_hello_is_refused_without_retention() {
     drop(stream);
 
     // Nothing was ever registered: a fresh claiming hello succeeds.
-    let mut fresh =
-        UnixStream::connect(&relay_socket).expect("connect relay socket");
+    let mut fresh = connect_relay(&relay_socket, Duration::from_secs(10));
     write_frame(
         &mut fresh,
         &json!({
@@ -762,8 +749,7 @@ fn claiming_rehello_keeps_legacy_conflict() {
     let host_child = boot_host(&config_root, &state_root, &inscriptions_root);
     let relay_socket = RelayRuntimePaths::resolve(&state_root).relay_socket;
 
-    let mut stream =
-        UnixStream::connect(&relay_socket).expect("connect relay socket");
+    let mut stream = connect_relay(&relay_socket, Duration::from_secs(10));
     let hello = json!({
         "frame": "hello",
         "schema_version": "1",
