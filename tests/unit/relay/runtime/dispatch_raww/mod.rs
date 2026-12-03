@@ -4,8 +4,8 @@
 //! rejections, and wiring/brand enforcement over the same spine the
 //! socket transport executes.
 
-use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixListener;
+use std::io::Write;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -288,13 +288,84 @@ fn foreign_context_is_rejected_before_raww() {
     );
 }
 
+/// Reads one newline-terminated frame from a nonblocking stub socket,
+/// polling against a stop flag and an absolute deadline. Returns the
+/// line without its trailing newline, or `None` when the peer closes
+/// mid-frame, sends invalid UTF-8, or the deadline (or stop) wins.
+/// Every iteration rechecks the clock, so dribbled bytes cannot stretch
+/// the wait the way a per-call read timeout would.
+fn read_frame_line(
+    stream: &mut UnixStream,
+    stop: &std::sync::atomic::AtomicBool,
+    deadline: std::time::Instant,
+) -> Option<String> {
+    use std::io::Read as _;
+    use std::sync::atomic::Ordering;
+    let mut bytes = Vec::new();
+    loop {
+        if stop.load(Ordering::SeqCst) || std::time::Instant::now() >= deadline
+        {
+            return None;
+        }
+        let mut chunk = [0u8; 1024];
+        match stream.read(&mut chunk) {
+            Ok(0) => return None,
+            Ok(read) => {
+                bytes.extend_from_slice(&chunk[..read]);
+                if bytes.contains(&b'\n') {
+                    break;
+                }
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(5));
+            },
+            Err(_) => return None,
+        }
+    }
+    let line = String::from_utf8(bytes).ok()?;
+    Some(line.trim_end().to_string())
+}
+
+/// Writes a whole frame to a nonblocking stub socket, polling against
+/// a stop flag and an absolute deadline. Returns false when the peer
+/// stops draining, the deadline (or stop) wins, or the socket errors,
+/// so a stuck writer cannot outlive the stub bound either.
+fn write_frame_all(
+    stream: &mut UnixStream,
+    stop: &std::sync::atomic::AtomicBool,
+    deadline: std::time::Instant,
+    mut frame: &[u8],
+) -> bool {
+    use std::io::Write as _;
+    use std::sync::atomic::Ordering;
+    while !frame.is_empty() {
+        if stop.load(Ordering::SeqCst) || std::time::Instant::now() >= deadline
+        {
+            return false;
+        }
+        match stream.write(frame) {
+            Ok(0) => return false,
+            Ok(written) => frame = &frame[written..],
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(5));
+            },
+            Err(_) => return false,
+        }
+    }
+    true
+}
+
 /// Owned one-shot stub peer relay: completes the Hello handshake,
 /// answers one request with `peer_response`, and reports the observed
 /// request frame. The accept loop polls a nonblocking listener against
-/// a deadline and a stop flag, and every socket read carries a timeout,
-/// so the helper thread can never block forever — including on test
-/// unwind when dispatch refuses before dialing. Drop signals stop and
-/// joins the thread, bounding both success and unwind paths.
+/// a deadline and a stop flag, and the Hello/request exchange runs
+/// deadline-checked I/O loops on a nonblocking socket, so a slow peer
+/// cannot stretch the stub past the one absolute deadline and a failed
+/// nonblocking setup aborts the stub instead of leaving a blocking
+/// socket behind. The helper thread can never block forever —
+/// including on test unwind when dispatch refuses before dialing. Drop
+/// signals stop and joins the thread, bounding both success and unwind
+/// paths.
 struct AnsweringStubPeer {
     observed: mpsc::Receiver<serde_json::Value>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -319,9 +390,20 @@ impl AnsweringStubPeer {
         let stop_thread = std::sync::Arc::clone(&stop);
         let start = std::time::Instant::now();
         let handle = std::thread::spawn(move || {
+            // One absolute deadline for the whole stub lifetime. The
+            // exchange below runs on a nonblocking socket and rechecks
+            // this deadline (and the stop flag) on every I/O iteration,
+            // so a slow peer cannot stretch the stub past the bound one
+            // dribbled read at a time. A blocking socket with per-call
+            // timeouts could not promise that: each syscall rearms its
+            // own budget, and a partial line spans many of them.
+            const STUB_LIFETIME: Duration = Duration::from_secs(10);
+            let deadline = start
+                .checked_add(STUB_LIFETIME)
+                .expect("stub deadline is representable");
             let stream = loop {
                 if stop_thread.load(Ordering::SeqCst)
-                    || start.elapsed() > Duration::from_secs(10)
+                    || std::time::Instant::now() >= deadline
                 {
                     return;
                 }
@@ -335,19 +417,16 @@ impl AnsweringStubPeer {
                     Err(_) => return,
                 }
             };
-            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-            let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
-            let mut reader = match stream.try_clone() {
-                Ok(clone) => {
-                    let _ =
-                        clone.set_read_timeout(Some(Duration::from_secs(5)));
-                    BufReader::new(clone)
-                },
-                Err(_) => return,
-            };
+            // A nonblocking setup failure aborts the stub: every loop
+            // below assumes WouldBlock polling, and a blocking socket
+            // could park the helper thread past Drop's join.
+            if stream.set_nonblocking(true).is_err() {
+                return;
+            }
             let mut stream = stream;
-            let mut hello_line = String::new();
-            if reader.read_line(&mut hello_line).is_err() {
+            let Some(hello_line) =
+                read_frame_line(&mut stream, &stop_thread, deadline)
+            else {
                 return;
             };
             let Ok(hello) = serde_json::from_str::<serde_json::Value>(
@@ -360,22 +439,35 @@ impl AnsweringStubPeer {
                 "schema_version": hello.get("schema_version").cloned().unwrap_or(json!("")),
                 "principal_id": hello.get("principal_id").cloned().unwrap_or(json!("")),
             });
-            let _ = writeln!(stream, "{ack}");
-            let _ = stream.flush();
-            let mut request_line = String::new();
-            if reader.read_line(&mut request_line).is_ok()
-                && let Ok(request) = serde_json::from_str::<serde_json::Value>(
-                    request_line.trim_end(),
-                )
-            {
+            if !write_frame_all(
+                &mut stream,
+                &stop_thread,
+                deadline,
+                format!("{ack}\n").as_bytes(),
+            ) {
+                return;
+            }
+            let Some(request_line) =
+                read_frame_line(&mut stream, &stop_thread, deadline)
+            else {
+                return;
+            };
+            if let Ok(request) = serde_json::from_str::<serde_json::Value>(
+                request_line.trim_end(),
+            ) {
                 let response_frame = json!({
                     "frame": "response",
                     "request_id": request.get("request_id").cloned().unwrap_or(json!(null)),
                     "response": peer_response,
                 });
-                let _ = writeln!(stream, "{response_frame}");
-                let _ = stream.flush();
-                let _ = sender.send(request);
+                if write_frame_all(
+                    &mut stream,
+                    &stop_thread,
+                    deadline,
+                    format!("{response_frame}\n").as_bytes(),
+                ) {
+                    let _ = sender.send(request);
+                }
             }
         });
         Self {
@@ -393,6 +485,83 @@ impl Drop for AnsweringStubPeer {
             let _ = handle.join();
         }
     }
+}
+
+/// A partial frame with no newline never completes: the bounded reader
+/// gives up at the deadline instead of parking on the socket.
+#[test]
+fn stub_line_reader_aborts_partial_frame_at_deadline() {
+    let (mut reader_end, mut writer_end) =
+        UnixStream::pair().expect("stub socket pair");
+    reader_end
+        .set_nonblocking(true)
+        .expect("nonblocking stub reader");
+    writer_end
+        .write_all(b"{\"frame\":")
+        .expect("write partial stub frame");
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let deadline = std::time::Instant::now() + Duration::from_millis(200);
+    let started = std::time::Instant::now();
+    let line = read_frame_line(&mut reader_end, &stop, deadline);
+    assert!(line.is_none(), "partial frame must not complete");
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "reader must stop at the deadline, not hang"
+    );
+}
+
+/// A complete frame on a live socket returns promptly with the newline
+/// stripped.
+#[test]
+fn stub_line_reader_returns_complete_frame() {
+    let (mut reader_end, mut writer_end) =
+        UnixStream::pair().expect("stub socket pair");
+    reader_end
+        .set_nonblocking(true)
+        .expect("nonblocking stub reader");
+    writer_end
+        .write_all(b"{\"frame\":1}\n")
+        .expect("write complete stub frame");
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let line = read_frame_line(&mut reader_end, &stop, deadline);
+    assert_eq!(line.as_deref(), Some("{\"frame\":1}"));
+}
+
+/// A writer whose peer never drains gives up at the deadline instead of
+/// parking in the write loop.
+#[test]
+fn stub_writer_aborts_when_peer_never_drains() {
+    let (mut writer_end, reader_end) =
+        UnixStream::pair().expect("stub socket pair");
+    writer_end
+        .set_nonblocking(true)
+        .expect("nonblocking stub writer");
+    // Fill the pair's buffer so the next write cannot complete: keep
+    // writing until the socket reports WouldBlock, then hold the reader
+    // end open without ever reading.
+    let chunk = [0x61u8; 65536];
+    loop {
+        use std::io::Write as _;
+        match writer_end.write(&chunk) {
+            Ok(_) => {},
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                break;
+            },
+            Err(error) => panic!("fill stub socket: {error}"),
+        }
+    }
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let deadline = std::time::Instant::now() + Duration::from_millis(200);
+    let started = std::time::Instant::now();
+    let frame = vec![0x62u8; 65536];
+    let written = write_frame_all(&mut writer_end, &stop, deadline, &frame);
+    assert!(!written, "stuck writer must give up at the deadline");
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "writer must stop at the deadline, not hang"
+    );
+    drop(reader_end);
 }
 
 /// An authorized cross-relay raww is forwarded through the wiring's
