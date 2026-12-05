@@ -879,7 +879,12 @@ apart from the first.
 An undifferentiated error SHALL map to `SubmissionUnknown`, never
 `NotSubmitted`. Only a primitive that can prove nothing was written may report
 `NotSubmitted`. A Tmux paste is a body write followed by Enter and a Pty unit is
-multiple `write_all` calls, so both can fail after partial effect.
+multiple `write_all` calls, so both can fail after partial effect. A Pty unit
+rendered without a trailing newline reports `SubmissionUnknown` even on a
+successful write: the terminator decides the evidence category, and master
+acceptance alone leaves receipt unproven in every mode — the transport
+cannot tell a raw-mode consumer apart from a canonical-mode slave holding
+a partial line.
 
 **`not_submitted` SHALL be available only for a member that was never declared
 into a packing unit.** Because binding precedes the first target-side effect, an

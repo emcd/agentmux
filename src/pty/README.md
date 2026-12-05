@@ -39,7 +39,15 @@ are documented in `documentation/development/README.md` Zig-free Pty Builds.
   packing unit — one entry per plan, buffered and written as one primitive — so
   each member's evidence is its own write's result and no group-wide outcome is
   applied. `wait_for_work` is overridden so the terminal keeps being fed and
-  keeps answering snapshot requests while the executor is idle.
+  keeps answering snapshot requests while the executor is idle. Evidence stays
+  at the primitive level: a successful master write reports `Submitted`, except
+  that a unit rendered without a trailing newline reports
+  `SubmissionUnknown` — the terminator decides the evidence category, since
+  master acceptance alone leaves receipt unproven in every mode, and the
+  transport cannot tell a raw-mode consumer apart from a canonical-mode
+  slave holding a partial line. A trailing newline is not proof the child
+  consumed the line either; it is the completed submission the transport
+  can effect.
 - `state` — cross-thread shared state (`PtyShared`, `PtyConfigSnapshot`,
   `SnapshotRequest`/`SnapshotResponse`) plus the look consumer
   (`PtyOutputView`) and the prompt-readiness predicate (`prompt_satisfied`).
