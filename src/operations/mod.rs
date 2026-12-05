@@ -19,6 +19,8 @@ pub(crate) mod common;
 pub mod error;
 pub mod inputs;
 #[cfg(feature = "experimental-public-send")]
+pub mod list;
+#[cfg(feature = "experimental-public-send")]
 pub mod look;
 pub mod outputs;
 #[cfg(feature = "experimental-public-send")]
@@ -33,6 +35,8 @@ pub use self::inputs::{
     ListNamespacesInput, ListPrincipalsInput, ListRelaysInput, LookInput,
     NewPeerInput, RawwInput, SendInput, UpInput,
 };
+#[cfg(feature = "experimental-public-send")]
+pub use self::list::ListTool;
 #[cfg(feature = "experimental-public-send")]
 pub use self::look::LookTool;
 pub use self::outputs::{

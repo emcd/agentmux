@@ -604,6 +604,53 @@ pub fn dispatch_raww(
     }
 }
 
+/// Relay-owned brand/context/ingress preflight shared by the
+/// public list dispatch and pre-dispatch operation work.
+///
+/// Runs the same three gates the list dispatch opens with, in the
+/// same order: the wiring brand check (this runtime's own delivery
+/// pair), then [`check_context`], then the relay-ingress refusal
+/// (relay principals stay on the socket transport). No routing,
+/// authorization, or admission work runs here. Each dispatch retains
+/// its full checks; this preflight only establishes precedence for
+/// operation work that must precede dispatch (the `list` fan-out
+/// loads bundle configuration after this preflight, so a broken
+/// membership read can never mask an invalid context or a relay
+/// ingress).
+///
+/// Crate-internal: reachable from `crate::operations` without a new
+/// public API.
+#[cfg(feature = "experimental-public-send")]
+pub(crate) fn preflight_list_dispatch(
+    runtime: &RelayRuntime,
+    context: &VerifiedPrincipal,
+    wiring: &DispatchWiring,
+) -> Result<(), super::RelayError> {
+    // Brand check first: the wiring's delivery must be this runtime's
+    // own. A wiring built for another domain — or a stale one from
+    // before a domain regeneration — is refused before any context
+    // check, routing, or admission work. There is deliberately no
+    // fallback pair.
+    if !std::sync::Arc::ptr_eq(runtime.delivery_context(), &wiring.delivery) {
+        return Err(crate::relay::relay_error(
+            "validation_wiring_runtime_mismatch",
+            "dispatch wiring was not built for this runtime",
+            None,
+        ));
+    }
+    check_context(runtime, context)?;
+    if classify_principal_id(context.principal_id())
+        == Some(PrincipalType::Relay)
+    {
+        return Err(crate::relay::relay_error(
+            "validation_invalid_arguments",
+            "relay-ingress dispatch stays on the socket transport",
+            None,
+        ));
+    }
+    Ok(())
+}
+
 /// Public list dispatch: verifies the caller's context, resolves which
 /// bundle to enumerate, and routes through the shared authorize spine.
 /// Available only under the `experimental-public-send` cutover feature;
@@ -625,32 +672,8 @@ pub fn dispatch_list(
     use super::constants::GLOBAL_NAMESPACE;
     use super::errors::map_config;
 
-    // Brand check first: the wiring's delivery must be this runtime's own.
-    // A wiring built for another domain — or a stale one from before a
-    // domain regeneration — is refused before any context check, routing,
-    // or admission work. There is deliberately no fallback pair.
-    if !std::sync::Arc::ptr_eq(runtime.delivery_context(), &wiring.delivery) {
-        return super::RelayResponse::Error {
-            error: crate::relay::relay_error(
-                "validation_wiring_runtime_mismatch",
-                "dispatch wiring was not built for this runtime",
-                None,
-            ),
-        };
-    }
-    if let Err(error) = check_context(runtime, context) {
+    if let Err(error) = preflight_list_dispatch(runtime, context, wiring) {
         return super::RelayResponse::Error { error };
-    }
-    if classify_principal_id(context.principal_id())
-        == Some(PrincipalType::Relay)
-    {
-        return super::RelayResponse::Error {
-            error: crate::relay::relay_error(
-                "validation_invalid_arguments",
-                "relay-ingress dispatch stays on the socket transport",
-                None,
-            ),
-        };
     }
     let home_namespace = context.home_namespace().to_string();
     // Resolve the enumerate selector before any bundle work. Bundle

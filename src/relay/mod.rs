@@ -66,6 +66,10 @@ pub use self::delivery::observability::{
     ChoicesQueueEvent, subscribe_choices_queue_events,
     subscribe_worker_readiness,
 };
+/// Crate-internal preflight shared by the public dispatch entries
+/// and pre-dispatch operation work. Not a public API.
+#[cfg(feature = "experimental-public-send")]
+pub(crate) use self::dispatch::preflight_list_dispatch;
 /// Public in-process send surface. Exported only under the experimental
 /// cutover feature: without it no embedding host can name this path.
 #[cfg(feature = "experimental-public-send")]
