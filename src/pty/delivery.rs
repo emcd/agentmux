@@ -261,12 +261,25 @@ impl DeliveryWriter for PtyDeliveryWriter {
             guard.write_all(&planned.rendered.bytes)
         })();
         self.publish(WorkerReadinessState::Available);
+        // `write_all` reports how many bytes it wrote only on success, so a
+        // failure cannot exclude a partial write reaching the master.
+        // `NotSubmitted` would be a positive claim this transport cannot
+        // support once the write has begun.
+        //
+        // Success is still not submission without a line terminator. This
+        // is a conservative exception to primitive success, not a claim
+        // about what the child consumed: a trailing newline is not proof
+        // the child read the line, and its absence does not prove no
+        // input reached a raw-mode consumer. What the terminator decides
+        // is the evidence category the write reports, not whether the
+        // child received anything. The master accepts any bytes, but a
+        // canonical-mode slave holds a partial line, so for an
+        // unterminated unit the transport reports the honest unknown:
+        // the bytes may be completed by a later newline, or never.
+        let terminated = planned.rendered.bytes.last() == Some(&b'\n');
         vec![match result {
-            Ok(()) => SubmissionEvidence::Submitted,
-            // `write_all` reports how many bytes it wrote only on success, so a
-            // failure cannot exclude a partial write reaching the master.
-            // `NotSubmitted` would be a positive claim this transport cannot
-            // support once the write has begun.
+            Ok(()) if terminated => SubmissionEvidence::Submitted,
+            Ok(()) => SubmissionEvidence::SubmissionUnknown,
             Err(_) => SubmissionEvidence::SubmissionUnknown,
         }]
     }

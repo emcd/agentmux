@@ -561,3 +561,150 @@ fn sync_failure_mirrors_nothing_terminal() {
         "only the pre-init publish mirrored; no terminal state leaked early"
     );
 }
+
+/// A raw write with no trailing newline must not resolve as submitted.
+///
+/// The pty master accepts the bytes, so the write primitive reports
+/// success — but a canonical-mode slave holds the partial line and the
+/// live child never receives input. Reporting `Submitted` for that write
+/// mints `Delivered` for a message the agent will never see. Receipt is
+/// unestablished without a line terminator, so the honest evidence is
+/// `SubmissionUnknown`: the bytes may still be completed by a later
+/// newline, or never.
+///
+/// The child is alive throughout: this is not the departed-child seam
+/// (where dwell resolution, not evidence, is owed). The report file is
+/// the child-side observation — what the far side of the pty actually
+/// received — rather than the terminal, which would also show echoed
+/// bytes the agent never got as input.
+///
+/// The child signals readiness through a marker file before the entry is
+/// placed, so the write cannot race child startup; the slave is pinned
+/// to canonical mode explicitly rather than inheriting whatever the
+/// platform default happens to be. A second, newline-terminated entry on
+/// the same stream is the positive control: it must resolve `Submitted`,
+/// and the child must then receive the original probe bytes completed by
+/// that newline — proving the first write was parked, not lost, and that
+/// the report path itself works.
+#[test]
+fn raw_write_without_newline_is_not_submitted() {
+    const PROBE: &str = "NO-NEWLINE-PROBE";
+    let temporary = tempfile::TempDir::new().expect("temporary directory");
+    let report = temporary.path().join("received");
+    let ready = temporary.path().join("ready");
+    let mailbox = Arc::new(StubMailbox::empty());
+    let mut transport = started_pty_running(
+        &mailbox,
+        temporary.path(),
+        format!(
+            "sh -c 'stty icanon echo && touch {} && while IFS= read -r line; do printf \"%s\\n\" \"$line\" >> {}; done'",
+            ready.display(),
+            report.display(),
+        ),
+        Duration::from_secs(60),
+    );
+
+    let started = Instant::now();
+    while !ready.exists() {
+        assert!(
+            started.elapsed() < LIVE_DEADLINE,
+            "the child never reached its read loop",
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    mailbox.place(MailboxEntry {
+        sequence: EntrySequence::new(1).expect("a position is never zero"),
+        message_id: "no-newline".to_string(),
+        canonical_bytes: PROBE.len() as u64,
+        payload: MailboxPayload::Raw {
+            content: PROBE.to_string(),
+            append_enter: false,
+        },
+    });
+
+    let started = Instant::now();
+    while mailbox.acked().is_empty() {
+        assert!(
+            started.elapsed() < LIVE_DEADLINE,
+            "the entry was never acknowledged: acked={:?} peeks={:?}",
+            mailbox.acked(),
+            mailbox.peeks(),
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    let acked = mailbox.acked();
+    assert_eq!(
+        acked[0].evidence,
+        SubmissionEvidence::SubmissionUnknown,
+        "a write with no line terminator proves nothing received: {acked:?}",
+    );
+    assert!(
+        matches!(transport.health(), TransportHealth::Healthy),
+        "the child must still be live while the unterminated write is \
+         outstanding",
+    );
+    thread::sleep(Duration::from_secs(1));
+    let received = read_child_report(&report);
+    assert!(
+        !received.contains(PROBE),
+        "the live child must not have received the unterminated write: \
+         {received:?}",
+    );
+
+    // Positive control on the same stream: a bare newline completes the
+    // parked line. It must resolve `Submitted`, and the child must then
+    // receive the original probe — the bytes were held, not lost, and
+    // the report the negative above relied on genuinely records receipt.
+    mailbox.place(MailboxEntry {
+        sequence: EntrySequence::new(2).expect("a position is never zero"),
+        message_id: "completing-newline".to_string(),
+        canonical_bytes: 0,
+        payload: MailboxPayload::Raw {
+            content: String::new(),
+            append_enter: true,
+        },
+    });
+    let started = Instant::now();
+    while mailbox.acked().len() < 2 {
+        assert!(
+            started.elapsed() < LIVE_DEADLINE,
+            "the completing entry was never acknowledged: acked={:?}",
+            mailbox.acked(),
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        mailbox.acked()[1].evidence,
+        SubmissionEvidence::Submitted,
+        "a newline-terminated write keeps the submitted evidence: {:?}",
+        mailbox.acked(),
+    );
+    let started = Instant::now();
+    loop {
+        let received = read_child_report(&report);
+        if received.contains(PROBE) {
+            break;
+        }
+        assert!(
+            started.elapsed() < LIVE_DEADLINE,
+            "the child never received the parked line once completed: \
+             {received:?}",
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+
+    Transport::shutdown(&mut transport);
+}
+
+/// Reads the child-side report, tolerating only its absence: a child
+/// that has not written yet leaves no file, but any other I/O failure
+/// is a broken fixture rather than an empty report.
+fn read_child_report(report: &std::path::Path) -> String {
+    match std::fs::read_to_string(report) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            String::new()
+        },
+        Err(error) => panic!("child report unreadable: {error}"),
+    }
+}
