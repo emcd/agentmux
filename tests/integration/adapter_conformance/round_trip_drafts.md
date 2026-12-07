@@ -1,10 +1,22 @@
-# Round-trip equivalence drafts (conformance task 4.1)
+# Round-trip equivalence drafts and promotions (conformance task 4.1)
 
-Status: drafts. Each draft promotes to an executable conformance case when
+Status: submit/send and look/look are PROMOTED — executable in
+`tests/integration/adapter_conformance/round_trip.rs` (gated on
+`experimental-public-send`, like the operations they invoke), with
+explicitly limited claims: receipt-to-rendered-frame plus adapter
+ack coverage for submit; a normalized fresh full-window projection
+(user-line linkage, exact agent chunk, totals, selected metadata)
+for look. Neither claims generation, prime-wait, dependency, or
+production-mapping coverage. Choice round-trip stays a DRAFT until
+the canonical decide operation lands: its direct leg cannot run, so
+the registry pins it unpromoted (`PROMOTED_CASES` in `mod.rs` plus
+the pin test).
+
+Each draft promotes to an executable conformance case when
 both of its execution dependencies land: the canonical operation (tool-ops,
 after step-3 Phase 1 delivers the runtime handle + verified-context types)
-and the reference adapter binary. Until then no draft executes; the
-exclusion rule below already binds them.
+and the reference adapter binary. P2's operation dependency is still
+open; the exclusion rule below already binds it.
 
 Shared assertion shape (adapted-is-direct): for a fixed operation input plus
 fixed relay state, the wire payload produced through the adapter path MUST
