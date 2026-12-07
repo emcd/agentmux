@@ -4,14 +4,19 @@
 //! Layout: `harness` plays supervisor over the reference adapter's stdio
 //! pipe; `replay` runs contract-derived transcript fixtures from
 //! `tests/fixtures/adapter/transcripts/` through the harness and asserts
-//! the adapter's frames; round-trip equivalence drafts live in
-//! `round_trip_drafts.md` until the canonical operations land. The
+//! the adapter's frames; `round_trip` (gated on `experimental-public-send`,
+//! like the operations it invokes) promotes the submit and look drafts
+//! to executable cases with explicitly limited claims: receipt-to-
+//! rendered-frame plus adapter ack coverage for submit, and a
+//! normalized fresh full-window projection for look. The choice draft
+//! stays a draft until the canonical decide operation lands. The
 //! citation lint lives with the replay driver and runs with the fixtures.
-//! Every case asserts adapted-is-direct; no MCP request/response shape
-//! appears in any case.
+//! No MCP request/response shape appears in any case.
 
 mod harness;
 mod replay;
+#[cfg(feature = "experimental-public-send")]
+mod round_trip;
 
 /// One wire-to-operation equivalence case: the wire payload traces to a
 /// canonical operation input/output pair.
@@ -40,6 +45,13 @@ pub(crate) const EQUIVALENCE_CASES: &[EquivalenceCase] = &[
         canonical_operation: "look",
     },
 ];
+
+/// Equivalence drafts still awaiting their canonical operation: the
+/// choice case stays here until the canonical decide body lands, and
+/// any future case promotes through the same gate. The registry test
+/// below pins that shape: submit and look promoted, choice held.
+pub(crate) const PROMOTED_CASES: &[&str] =
+    &["submit-content equivalence", "look-poll equivalence"];
 
 /// Methods that must never appear as an operation counterpart: `help`
 /// (adapter-native, no operation) and supervision-only or liveness methods
@@ -93,4 +105,23 @@ fn equivalence_case_names_are_unique() {
     names.sort_unstable();
     names.dedup();
     assert_eq!(names.len(), EQUIVALENCE_CASES.len());
+}
+
+/// The promotion shape: submit and look are promoted to executable
+/// cases; choice stays a draft until the canonical decide body lands.
+/// Promoted names must exist in the registry; the choice case must NOT
+/// be promoted. Landing decide flips this test deliberately, with the
+/// leg-swap evidence.
+#[test]
+fn choice_stays_unpromoted_until_decide_lands() {
+    for promoted in PROMOTED_CASES {
+        assert!(
+            EQUIVALENCE_CASES.iter().any(|case| case.name == *promoted),
+            "promoted case '{promoted}' is missing from the registry",
+        );
+    }
+    assert!(
+        !PROMOTED_CASES.contains(&"choice round-trip equivalence"),
+        "choice stays unpromoted until the canonical decide body lands",
+    );
 }

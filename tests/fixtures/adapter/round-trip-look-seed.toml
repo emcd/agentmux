@@ -1,0 +1,33 @@
+# Round-trip P3 seed: two ACP-profile entries (user prompt + single agent
+# line) mirroring the stub worker's settled replay buffer in
+# tests/integration/adapter_conformance/round_trip.rs.
+#
+# Requirement: Relay reads adapter output through a poll look RPC
+# Capability: adapter-look-poll
+#
+# Limit: none beyond the suite's standing scope; the seed carries no
+# resume content and asserts no persist behavior.
+#
+# Schema: see example.toml. The user entry carries the bare submitted
+# prompt (the supervisor submits the message; the relay-side buffer
+# records the delivery envelope containing it, so the cross-leg link
+# for user entries is exact line membership). The agent entry carries
+# the stub chunk verbatim. Both flags stay false, matching the stub
+# worker's untruncated buffer (verbatim flag preservation is covered
+# by T18, not here).
+
+[clock]
+advances_ms = [100]
+
+[[snapshots]]
+target = "bravo@party"
+
+[[snapshots.entries]]
+kind = "user"
+seq = 1
+text = "P3 seed line"
+
+[[snapshots.entries]]
+kind = "agent"
+seq = 2
+text = "ACP-LINE-1"

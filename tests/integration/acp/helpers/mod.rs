@@ -34,7 +34,12 @@ pub(super) use state::{
 pub(super) use agentmux::relay::ChoicesQueueEvent;
 pub(super) use agentmux::transports::WorkerReadinessState;
 
-pub(super) use stub::{AcpStubOptions, write_acp_stub, write_configuration};
+pub(super) use stub::write_acp_stub;
+// Round-trip promotion (adapter_conformance::round_trip) seeds its direct
+// look leg from the same stub worker the acp tests drive, so the wire and
+// direct snapshots share arranged content. Narrow cross-module re-export;
+// nothing else in stub is visible outside acp.
+pub(crate) use stub::{AcpStubOptions, write_configuration};
 // Fence-only helper, also used by the integration_acp_fence binary,
 // which shares this helpers module.
 #[allow(unused_imports)]
