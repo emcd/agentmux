@@ -212,6 +212,7 @@ pub(in crate::relay::delivery) fn elect_pty_attempt(
             readiness: None,
             last_failure: None,
             acp_output_view: None,
+            pty_output_view: None,
             closing: false,
             stopping: false,
             fail_stopped: false,

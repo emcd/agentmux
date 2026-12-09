@@ -48,6 +48,8 @@ mod session_relay_delivery;
 mod session_relay_list;
 #[path = "integration/session_relay_look.rs"]
 mod session_relay_look;
+#[path = "integration/session_relay_look_pty.rs"]
+mod session_relay_look_pty;
 #[path = "integration/session_relay_reconciliation.rs"]
 mod session_relay_reconciliation;
 #[path = "integration/session_relay_revocation_recovery.rs"]

@@ -262,7 +262,7 @@ fn transport_snapshot_to_wire(
     }
 }
 
-/// The empty stale snapshot returned when an ACP look target has no published
+/// The empty stale snapshot returned when a look target has no published
 /// output-view handle (worker unstarted, failed bootstrap, or mid-respawn).
 /// Returned uniformly through the wire translation so the handler shapes no
 /// payload by transport identity.
@@ -274,6 +274,21 @@ fn unavailable_acp_look_snapshot() -> TransportLookSnapshotPayload {
         freshness: LookFreshness::Stale,
         snapshot_source: LookSnapshotSource::None,
         stale_reason_code: Some("acp_worker_unavailable".to_string()),
+        snapshot_age_ms: None,
+    }
+}
+
+/// The pty twin of the ACP unavailable snapshot: same stale shape,
+/// but naming the pty worker so an unstarted pty member is not
+/// misreported as an ACP failure.
+fn unavailable_pty_look_snapshot() -> TransportLookSnapshotPayload {
+    TransportLookSnapshotPayload::StructuredEntries {
+        snapshot_entries: Vec::new(),
+        entries_total: 0,
+        returned_entries_count: 0,
+        freshness: LookFreshness::Stale,
+        snapshot_source: LookSnapshotSource::None,
+        stale_reason_code: Some("pty_worker_unavailable".to_string()),
         snapshot_age_ms: None,
     }
 }
@@ -330,10 +345,30 @@ fn execute_look(
         .expect("look target existence validated in prepare_look");
 
     // One polymorphic look call: the accessor resolves the per-transport handle
-    // provenance (worker-published for ACP, config-constructed for tmux), the
-    // handle owns its own windowing default, `LookMode` validation, and (for
-    // ACP) the bounded prime-wait + freshness. A `None` handle is the ACP
-    // missing-worker case, surfaced as an empty stale/unavailable snapshot.
+    // provenance (worker-published for ACP and pty, config-constructed for
+    // tmux), the handle owns its own windowing default, `LookMode`
+    // validation, and (for ACP) the bounded prime-wait + freshness. A
+    // `None` handle is the missing-worker case for a worker-backed
+    // transport, surfaced as an empty stale/unavailable snapshot
+    // named for that transport.
+    //
+    // Offsets are an ACP-only window origin (newest entries first):
+    // a pty terminal tail has no equivalent, so a nonzero offset
+    // is rejected here — after authorization, before any view
+    // lookup — rather than letting an unstarted target answer
+    // stale (which would hide the unsupported request) or a live
+    // view answer the wrong window.
+    if matches!(
+        target.target,
+        crate::configuration::TargetConfiguration::Pty(_)
+    ) && offset != 0
+    {
+        return Err(relay_error(
+            "validation_offset_unsupported",
+            "offset is only supported for ACP look targets",
+            Some(serde_json::json!({ "offset": offset })),
+        ));
+    }
     let mode = LookMode {
         lines: lines.map(|lines| lines as u64),
         offset: Some(offset as u64),
@@ -348,7 +383,15 @@ fn execute_look(
         Some(view) => view.look(mode).map_err(|error| {
             map_look_transport_error(target.id.as_str(), error)
         })?,
-        None => unavailable_acp_look_snapshot(),
+        // No published handle: the stale/unavailable answer, named
+        // for the target's own transport so an unstarted pty member
+        // is never misreported as an ACP failure.
+        None => match target.target {
+            crate::configuration::TargetConfiguration::Pty(_) => {
+                unavailable_pty_look_snapshot()
+            },
+            _ => unavailable_acp_look_snapshot(),
+        },
     };
     let snapshot = transport_snapshot_to_wire(snapshot);
     let response = RelayResponse::Look {

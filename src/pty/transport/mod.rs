@@ -291,9 +291,10 @@ impl PtyTransport {
         runtime::publish(&self.readiness, self.mirror_state.as_ref(), state);
     }
 
-    /// Read the current readiness state. Used by
-    /// [`has_live_runtime`](Self::has_live_runtime) and by tests asserting
-    /// lifecycle transitions.
+    /// Read the current readiness state. Used by tests asserting
+    /// lifecycle transitions; readiness itself never gates the
+    /// look handle (see `give_output`), so looking at a busy or
+    /// initializing worker is not a contradiction.
     #[must_use]
     pub fn readiness(&self) -> WorkerReadinessState {
         *self.readiness.lock().expect("pty readiness mutex")
@@ -312,18 +313,20 @@ impl PtyTransport {
         *self.readiness.lock().expect("pty readiness mutex") = state;
     }
 
-    /// Whether the worker runtime exists and is usable, which `Busy` satisfies:
-    /// a pty mid-turn still has a live master to snapshot.
-    ///
-    /// Deliberately not the write question. Whether the target can take a turn
-    /// *now* is the executor's own, asked inside it against the terminal and
-    /// excluding `Busy`; gating the output view on that stricter reading would
-    /// withhold the `look` surface from exactly the target most worth looking at.
+    /// The look handle is usable whenever the transport was started
+    /// and not shut down — deliberately *not* gated on worker
+    /// readiness. Readiness says whether declaring and writing is
+    /// useful right now; the snapshot channel answers whether a
+    /// terminal is observable, and conflating the two would
+    /// withhold `look` from exactly the initializing or busy
+    /// target most worth looking at (readiness stays the
+    /// delivery path's own question, never the look gate).
+    /// A dead worker fails closed at look time instead: with no
+    /// thread behind `snapshot_tx`, the handshake reports a
+    /// closed channel rather than a fabricated snapshot.
     fn has_live_runtime(&self) -> bool {
-        matches!(
-            self.readiness(),
-            WorkerReadinessState::Available | WorkerReadinessState::Busy
-        )
+        use std::sync::atomic::Ordering;
+        self.started && !self.shutdown_flag.load(Ordering::Acquire)
     }
 
     /// Update the prompt-readiness settings after construction. Used
