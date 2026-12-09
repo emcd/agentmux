@@ -7,6 +7,60 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Added
+
+- **Isolated executable agent-adapter processes:** adapters run as
+  supervised executables over a frozen, versioned wire contract —
+  spawn/supervision lifecycle, handshake and capabilities negotiation,
+  delivery acknowledgments, out-of-band fencing, and typed launch/wire
+  failures. A deterministic reference adapter (`agentmux_adapter`) with
+  scripted fixtures and a conformance suite ships alongside.
+- **Embeddable runtime public dispatch surface:** public relay handlers
+  for `send`, `look`, `raww`, and `list` with verified principal context
+  and fused multi-target semantics, over a sealed runtime-owned dispatch
+  wiring. Compile-time gated and non-operative until the managed-
+  publication cutover opens.
+- **Managed configuration publication contract (R1):** the normative
+  contract for when external configuration edits become effective — at
+  successful serialized runtime publication with generation validation,
+  never at file write and never at last read. Proposal-level in this
+  release; implementation follows.
+- **TUI themes v1:** named semantic color roles with built-in themes
+  selected in `ui.toml`; the default theme renders identically to
+  previous versions. Color resolution is capability-aware (named ANSI
+  only).
+- **Transient one-shot CLI connections:** CLI commands may opt into a
+  transient connection mode that skips the identity claim — fixing
+  TUI/CLI coexistence on one identity — with per-request credential
+  re-verification, a single-request bound, and bounded idle reaping
+  (decision record 0006).
+
+### Fixed
+
+- **Pty delivery honesty:** unterminated Pty writes now report
+  `SubmissionUnknown` instead of `Delivered`; the transport no longer
+  claims receipt it cannot prove. Test harnesses arm read timeouts once
+  at connect so an arming failure can never stand in for receipt
+  evidence.
+- **TUI/CLI identity-claim wedge:** a live TUI session no longer makes
+  same-identity CLI one-shot commands time out; the conflict error now
+  names the identity holding the claim.
+- **macOS CI stability:** the adapter pipe/stdio assertion family now
+  derives ordering expectations from the contract, and the saturation
+  drain test bounds its wait for slow runners — the timing-fragile class
+  that made macOS runs unreliable is retired.
+- **Assorted correctness:** SIGPIPE termination on early stdout close,
+  pty eager-startup races, oversize-input discard, and cross-lane
+  emission assertions fixed family-wide.
+
+### Security
+
+- **Agent CLI attribution:** agent sessions must use the MCP tools for
+  messaging, never the CLI; the CLI's default-identity fallback could
+  silently attribute agent messages to the operator (fleet incident
+  2026-11-29). Doctrine recorded; a credential-isolation design
+  (password-protected token cache) is tracked for a follow-on release.
+
 ## [0.10.5] - 2026-10-10
 
 ### Fixed
