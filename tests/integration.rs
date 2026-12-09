@@ -54,6 +54,8 @@ mod session_relay_reconciliation;
 mod session_relay_revocation_recovery;
 #[path = "integration/session_relay_stream/mod.rs"]
 mod session_relay_stream;
+#[path = "integration/supervisor_bind.rs"]
+mod supervisor_bind;
 #[path = "integration/support/mod.rs"]
 mod support;
 #[path = "integration/transport_generation_fence.rs"]

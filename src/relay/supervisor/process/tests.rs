@@ -1,0 +1,447 @@
+use super::super::config::AdapterProfile;
+use super::super::pipe::PipeReader;
+use super::*;
+use std::sync::Mutex;
+
+fn config() -> AdapterSupervisorConfig {
+    AdapterSupervisorConfig::minimal(
+        "/bin/echo",
+        "alpha",
+        AdapterProfile::Generic,
+    )
+}
+
+#[test]
+fn invalid_config_refuses_before_spawn() {
+    let _serial = super::super::GROUP_TEST_SERIALIZER
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut bad = config();
+    bad.executable.clear();
+    match SupervisedProcess::spawn(&bad) {
+        LaunchOutcome::Refused(failure) => {
+            assert_eq!(failure.code, "relay.launch_permanent")
+        },
+        LaunchOutcome::Launched(_) => {
+            panic!("empty executable must refuse before spawn")
+        },
+    }
+}
+
+#[test]
+fn missing_binary_is_launch_permanent() {
+    let _serial = super::super::GROUP_TEST_SERIALIZER
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut missing = config();
+    missing.executable = "/nonexistent/agentmux-adapter-probe".to_string();
+    match SupervisedProcess::spawn(&missing) {
+        LaunchOutcome::Refused(failure) => {
+            assert!(failure.is_permanent());
+        },
+        LaunchOutcome::Launched(_) => {
+            panic!("missing binary must refuse")
+        },
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn spawn_and_terminate_true() {
+    let _serial = super::super::GROUP_TEST_SERIALIZER
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut true_config = config();
+    true_config.executable = "/bin/true".to_string();
+    let mut child = SupervisedProcess::spawn(&true_config).expect_launched();
+    assert!(child.take_stdin().is_some());
+    assert!(child.take_stdout().is_some());
+    // /bin/true exits at once: cessation is prompt.
+    let mut waited = false;
+    for _ in 0..100 {
+        if child.has_exited() == Some(true) {
+            waited = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(waited, "exited child observes ceased");
+    assert!(child.wait().expect("reap").success());
+}
+
+#[cfg(unix)]
+#[test]
+fn terminate_is_latched() {
+    let _serial = super::super::GROUP_TEST_SERIALIZER
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    // NOTE: never spawn /bin/sleep directly here: the
+    // supervisor appends --target/--profile/--executable argv
+    // that GNU sleep rejects, so it exits instantly and the
+    // test would prove nothing. `sh -c` absorbs the injected
+    // argv as positional parameters instead.
+    let mut sleepy = config();
+    sleepy.executable = "/bin/sh".to_string();
+    sleepy.args = vec!["-c".to_string(), "sleep 30".to_string()];
+    let LaunchOutcome::Launched(mut child) = SupervisedProcess::spawn(&sleepy)
+    else {
+        return;
+    };
+    assert_eq!(child.has_exited(), Some(false), "fresh sleep is alive");
+    assert_eq!(child.terminate(), SignalOutcome::Signaled);
+    assert_eq!(child.terminate(), SignalOutcome::Signaled);
+    assert_eq!(child.kill(), SignalOutcome::Signaled);
+    let _ = child.wait();
+}
+
+/// A revoked handle never signals, even while the group is
+/// still alive: `AlreadyGone` while the child is verifiably
+/// live proves the syscall was skipped (a real signal to this
+/// live group would report `Signaled`, and a SIGKILL would
+/// have killed it). Cleanup uses a raw group kill so the
+/// revoked handle itself stays revoked to the end.
+#[cfg(unix)]
+#[test]
+fn revoked_handle_never_signals_a_live_group() {
+    let _serial = super::super::GROUP_TEST_SERIALIZER
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    // Same argv note as above: sh -c absorbs the supervisor's
+    // injected flags; raw /bin/sleep would reject them and die.
+    let mut sleepy = config();
+    sleepy.executable = "/bin/sh".to_string();
+    sleepy.args = vec!["-c".to_string(), "sleep 30".to_string()];
+    let LaunchOutcome::Launched(mut child) = SupervisedProcess::spawn(&sleepy)
+    else {
+        return;
+    };
+    let pid = child.id();
+    assert_eq!(child.has_exited(), Some(false), "fresh sleep is alive");
+    child.revoke_signaling();
+    assert_eq!(
+        child.terminate(),
+        SignalOutcome::AlreadyGone,
+        "revoked terminate short-circuits without a syscall"
+    );
+    assert_eq!(
+        child.kill(),
+        SignalOutcome::AlreadyGone,
+        "revoked kill short-circuits without a syscall"
+    );
+    assert_eq!(
+        child.has_exited(),
+        Some(false),
+        "revoked signals killed nothing: child still alive"
+    );
+    // Raw cleanup outside the revoked handle; then the reap
+    // path revokes on its own.
+    // SAFETY: signaling our own test group.
+    unsafe {
+        libc::killpg(pid as libc::pid_t, libc::SIGKILL);
+    }
+    let _ = child.wait();
+    assert_eq!(
+        child.terminate(),
+        SignalOutcome::AlreadyGone,
+        "reaped handle stays revoked"
+    );
+}
+
+/// The injected signal seam records ordering without touching
+/// any real unrelated process: with certain custody, TERM then
+/// KILL record in order against the owned pid; the probe
+/// suppresses the real killpg so the child is never actually
+/// signaled through it.
+#[cfg(unix)]
+#[test]
+fn signal_probe_records_custodied_escalation_order() {
+    let _serial = super::super::GROUP_TEST_SERIALIZER
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut sleepy = config();
+    sleepy.executable = "/bin/sh".to_string();
+    sleepy.args = vec!["-c".to_string(), "sleep 30".to_string()];
+    let LaunchOutcome::Launched(mut child) = SupervisedProcess::spawn(&sleepy)
+    else {
+        return;
+    };
+    let pid = child.id();
+    child.set_signal_probe(Some(Mutex::new(Vec::new())));
+    assert_eq!(child.has_exited(), Some(false), "fresh sleep is alive");
+    assert_eq!(child.terminate(), SignalOutcome::Signaled);
+    assert_eq!(child.kill(), SignalOutcome::Signaled);
+    let recorded = child
+        .signal_probe
+        .as_ref()
+        .expect("probe installed")
+        .lock()
+        .expect("probe readable")
+        .clone();
+    assert_eq!(
+        recorded,
+        vec![(pid, libc::SIGTERM), (pid, libc::SIGKILL)],
+        "escalation records TERM then KILL against the owned pid"
+    );
+    // Custody still intact (nothing reaped): the child the probe
+    // shielded is verifiably alive.
+    assert_eq!(child.has_exited(), Some(false));
+    // Real cleanup outside the probe: remove it, then the real
+    // SIGKILL lands on the owned group and the reap revokes.
+    child.set_signal_probe(None);
+    assert_eq!(child.kill(), SignalOutcome::Signaled);
+    let _ = child.wait();
+    assert_eq!(
+        child.terminate(),
+        SignalOutcome::AlreadyGone,
+        "reaped handle stays revoked"
+    );
+}
+
+/// Custody lost suppresses every numeric signal: after an
+/// external reap the probe records nothing (no killpg is even
+/// attempted against the possibly-recycled number) and both
+/// calls fail closed as uncertain.
+#[cfg(unix)]
+#[test]
+fn uncertain_custody_suppresses_all_numeric_signals() {
+    let _serial = super::super::GROUP_TEST_SERIALIZER
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut sleepy = config();
+    sleepy.executable = "/bin/sh".to_string();
+    sleepy.args = vec!["-c".to_string(), "sleep 30".to_string()];
+    let LaunchOutcome::Launched(mut child) = SupervisedProcess::spawn(&sleepy)
+    else {
+        return;
+    };
+    let pid = child.id();
+    child.set_signal_probe(Some(Mutex::new(Vec::new())));
+    // External reap destroys PID custody — the reaper error the
+    // production teardown would see if another waiter ran first.
+    // SAFETY: reaping our own direct child exactly once.
+    let reaped =
+        unsafe { libc::waitpid(pid as libc::pid_t, std::ptr::null_mut(), 0) };
+    assert!(
+        reaped == pid as libc::pid_t,
+        "external reap takes the child"
+    );
+    assert_eq!(child.has_exited(), None, "reaped-outside PID is uncertain");
+    assert!(
+        matches!(child.terminate(), SignalOutcome::Uncertain(_)),
+        "custody-lost terminate fails closed without signaling"
+    );
+    assert!(
+        matches!(child.kill(), SignalOutcome::Uncertain(_)),
+        "custody-lost kill fails closed without signaling"
+    );
+    assert!(
+        child
+            .signal_probe
+            .as_ref()
+            .expect("probe installed")
+            .lock()
+            .expect("probe readable")
+            .is_empty(),
+        "no numeric signal attempted after custody loss"
+    );
+}
+
+/// The containment pair is born close-on-exec with no
+/// inheritable window: mkfifo creates no fd, and the read end
+/// opens O_CLOEXEC atomically. A held write end blocks EOF; a
+/// closed one delivers it.
+#[cfg(unix)]
+#[test]
+fn containment_pair_is_atomic_and_observes_holder() {
+    let _serial = super::super::GROUP_TEST_SERIALIZER
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::io::AsRawFd;
+    let (dir, read, identity) = containment_pair().expect("pair creates");
+    let path = dir.join("contain.fifo");
+    // SAFETY: read-only flag query on an owned open fd.
+    let flags = unsafe { libc::fcntl(read.as_raw_fd(), libc::F_GETFD) };
+    assert!(flags >= 0, "flags are readable");
+    assert_ne!(
+        flags & libc::FD_CLOEXEC,
+        0,
+        "read end is close-on-exec from birth"
+    );
+    // The staged identity names this exact fifo.
+    let check = fifo_identity(read.as_raw_fd()).expect("fstat reads");
+    assert!(fifo_identity_matches(
+        &check,
+        identity.device,
+        identity.inode
+    ));
+    assert!(check.device == identity.device);
+    // SAFETY: the test holds the read end open, so a plain
+    // O_WRONLY open succeeds without blocking. O_CLOEXEC so a
+    // concurrently spawned test child never inherits a phantom
+    // write end that would wedge the EOF assertion below.
+    let path_cstr = std::ffi::CString::new(path.as_os_str().as_bytes());
+    // SAFETY: NUL-terminated owned path, checked below.
+    let path_cstr = path_cstr.expect("test path is NUL-clean");
+    let write_fd = unsafe {
+        libc::open(path_cstr.as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC)
+    };
+    assert!(write_fd >= 0, "write end opens while held");
+    let mut reader = PipeReader::new(read).expect("reader nonblocking");
+    assert_eq!(reader.is_eof(), Some(false), "live holder blocks EOF");
+    // SAFETY: owned test fd.
+    unsafe { libc::close(write_fd) };
+    assert_eq!(reader.is_eof(), Some(true), "closed write end reads EOF");
+    drop(reader);
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_dir(&dir);
+    assert!(!dir.exists(), "teardown leaves no rendezvous behind");
+}
+
+#[test]
+fn fifo_identity_match_is_exact() {
+    let _serial = super::super::GROUP_TEST_SERIALIZER
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let base = FifoIdentity {
+        device: 7,
+        inode: 42,
+    };
+    assert!(fifo_identity_matches(&base, 7, 42));
+    assert!(!fifo_identity_matches(&base, 7, 43));
+    assert!(!fifo_identity_matches(&base, 8, 42));
+    assert!(!fifo_identity_matches(
+        &FifoIdentity {
+            device: 0,
+            inode: 0
+        },
+        0,
+        1
+    ));
+}
+
+#[test]
+fn setup_drop_cleans_the_rendezvous() {
+    let _serial = super::super::GROUP_TEST_SERIALIZER
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::PermissionsExt;
+    let setup = containment_dir().expect("dir creates");
+    let dir = setup.dir.as_ref().expect("dir owned").clone();
+    assert!(dir.is_dir(), "private dir exists");
+    assert_eq!(
+        std::fs::metadata(&dir)
+            .expect("metadata reads")
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700,
+        "rendezvous directory is private from creation"
+    );
+    // A fifo present at drop time is unlinked with the dir.
+    let fifo = dir.join("contain.fifo");
+    assert_eq!(
+        unsafe {
+            libc::mkfifo(
+                std::ffi::CString::new(fifo.as_os_str().as_bytes())
+                    .expect("test path is NUL-clean")
+                    .as_ptr(),
+                0o600,
+            )
+        },
+        0,
+        "test fifo creates"
+    );
+    drop(setup);
+    assert!(!fifo.exists(), "drop unlinks the fifo");
+    assert!(!dir.exists(), "drop removes dir and fifo");
+}
+
+#[test]
+fn child_open_validates_identity_without_forking() {
+    let _serial = super::super::GROUP_TEST_SERIALIZER
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::io::AsRawFd;
+
+    // Private dir + fifo, Drop-guarded from creation like
+    // production: `setup` stays alive until the end so every
+    // failure below still cleans up.
+    let setup = containment_dir().expect("dir creates");
+    let dir = setup.dir.as_ref().expect("dir owned").clone();
+    let path = dir.join("contain.fifo");
+    let cpath = std::ffi::CString::new(path.as_os_str().as_bytes())
+        .expect("test path is NUL-clean");
+    // SAFETY: NUL-terminated owned path; no fd created.
+    assert_eq!(
+        unsafe { libc::mkfifo(cpath.as_ptr(), 0o600) },
+        0,
+        "test fifo creates"
+    );
+    // SAFETY: read end opened here and held below.
+    let read = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&path)
+        .expect("read end opens");
+    let identity = fifo_identity(read.as_raw_fd()).expect("identity reads");
+
+    // Matching rendezvous opens.
+    let fd = child_open_containment(&cpath, &identity);
+    assert!(fd.is_ok(), "matching fifo opens");
+    // SAFETY: owned test fd from the helper.
+    unsafe { libc::close(fd.expect("opened above")) };
+
+    // Wrong identity refuses without hanging.
+    let wrong = FifoIdentity {
+        device: identity.device,
+        inode: identity.inode.wrapping_add(1),
+    };
+    assert!(
+        child_open_containment(&cpath, &wrong).is_err(),
+        "identity mismatch refuses"
+    );
+
+    // A regular file at the rendezvous path refuses: not a fifo.
+    let regular = dir.join("plain.txt");
+    std::fs::write(&regular, b"x").expect("plain file writes");
+    let cpath2 = std::ffi::CString::new(regular.as_os_str().as_bytes())
+        .expect("test path is NUL-clean");
+    assert!(
+        child_open_containment(&cpath2, &identity).is_err(),
+        "non-fifo refuses"
+    );
+    let _ = std::fs::remove_file(&regular);
+
+    // No reader held: a blocking O_WRONLY open would hang
+    // here forever, so completing at all proves the open is
+    // nonblocking. Without a reader the open is refused
+    // (ENXIO) instead of parking the child setup.
+    drop(read);
+    let start = std::time::Instant::now();
+    let refused = child_open_containment(&cpath, &identity);
+    assert!(
+        refused.is_err(),
+        "readerless fifo refuses instead of hanging"
+    );
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(5),
+        "no-reader refusal must be immediate"
+    );
+
+    // A missing path refuses immediately instead of hanging:
+    // the open is nonblocking.
+    let missing =
+        std::ffi::CString::new(dir.join("absent.fifo").as_os_str().as_bytes())
+            .expect("test path is NUL-clean");
+    assert!(
+        child_open_containment(&missing, &identity).is_err(),
+        "missing rendezvous refuses without blocking"
+    );
+
+    drop(setup);
+    assert!(!dir.exists(), "teardown leaves no rendezvous behind");
+}
