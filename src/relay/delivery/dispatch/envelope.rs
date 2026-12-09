@@ -29,8 +29,8 @@ use crate::relay::delivery::async_worker::{
 };
 #[cfg(feature = "pty")]
 use crate::relay::delivery::async_worker::{
-    WorkerOwner, build_worker_key, record_construction_error,
-    set_worker_readiness_if_owner,
+    WorkerOwner, build_worker_key, install_pty_worker_output_view,
+    record_construction_error, set_worker_readiness_if_owner,
 };
 use crate::relay::delivery::choice_state::{
     ChoiceEventContext, build_acp_chooser, invalidate_pending_for_respawn,
@@ -271,6 +271,26 @@ pub(super) async fn build_pty_transport(
     .await;
     if built.is_err() {
         pty_mirror_state(WorkerReadinessState::Unavailable);
+    }
+    // Publish the look handle once the transport builds: the
+    // handle itself is live-bound (it queries the worker thread
+    // on every look and fails closed if that thread is gone), so
+    // no readiness wait is needed here and a worker that comes up
+    // after this point is reachable immediately — nothing is
+    // published once and left stale. The entry is keyed to this
+    // attempt's owner, so a respawned worker re-publishes its own
+    // fresh handle here. Unbuilt transports never reach this
+    // line: a failed build skips publication and keeps the
+    // established stale/unavailable answer.
+    if let Ok(transport) = built.as_ref() {
+        install_pty_worker_output_view(
+            relay.async_registry(),
+            owner,
+            namespace,
+            runtime_directory,
+            target_member.id.as_str(),
+            transport.give_output(),
+        );
     }
     built
 }

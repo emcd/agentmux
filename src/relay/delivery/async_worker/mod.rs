@@ -38,6 +38,8 @@ pub(in crate::relay::delivery) use self::reap::{
     bind_worker_consumer_generation, unregister_worker,
 };
 #[cfg(feature = "pty")]
+pub(in crate::relay) use self::registry::install_pty_worker_output_view;
+#[cfg(feature = "pty")]
 pub(in crate::relay) use self::registry::set_worker_readiness_if_owner;
 pub(in crate::relay::delivery) use self::registry::{
     AsyncDeliveryRegistry, AsyncWorkerKey, WorkerDispatch, WorkerOwner,

@@ -7,6 +7,7 @@
 use std::sync::{Arc, atomic::AtomicBool};
 
 use regex::Regex;
+use serde_json::json;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::transports::{
@@ -78,6 +79,16 @@ impl PtyOutputView {
         &self,
         mode: LookMode,
     ) -> Result<LookSnapshotPayload, TransportError> {
+        // Same offset contract as the synchronous twin: nonzero
+        // offsets refuse rather than answering the wrong window.
+        if mode.offset.unwrap_or(0) > 0 {
+            return Err(TransportError {
+                code: "validation_offset_unsupported".to_string(),
+                reason: "offset is only supported for ACP look targets"
+                    .to_string(),
+                details: Some(json!({ "offset": mode.offset })),
+            });
+        }
         let (tx, rx) = oneshot::channel();
         self.shared
             .snapshot_tx
@@ -98,43 +109,109 @@ impl PtyOutputView {
                 .to_string(),
             details: None,
         })?;
-        let requested_lines = mode
-            .lines
-            .map(|lines| lines as usize)
-            .unwrap_or(LOOK_LINES_DEFAULT);
-        let snapshot_lines = response
-            .tail
-            .lines()
-            .rev()
-            .take(requested_lines)
-            .map(str::to_string)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect();
-        Ok(LookSnapshotPayload::Lines { snapshot_lines })
+        Ok(snapshot_to_lines_payload(response, &mode))
     }
+}
+
+/// Shared tail-windowing: newest-first take, oldest-first return.
+/// Used by both the async handshake and the synchronous poll
+/// below so the two paths cannot disagree on windowing.
+fn snapshot_to_lines_payload(
+    response: SnapshotResponse,
+    mode: &LookMode,
+) -> LookSnapshotPayload {
+    let requested_lines = mode
+        .lines
+        .map(|lines| lines as usize)
+        .unwrap_or(LOOK_LINES_DEFAULT);
+    let snapshot_lines = response
+        .tail
+        .lines()
+        .rev()
+        .take(requested_lines)
+        .map(str::to_string)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    LookSnapshotPayload::Lines { snapshot_lines }
 }
 
 impl OutputView for PtyOutputView {
     fn look(
         &self,
-        _mode: LookMode,
+        mode: LookMode,
     ) -> Result<LookSnapshotPayload, TransportError> {
-        // `PtyOutputView::look` is currently unreachable via the relay's look
-        // handler — `get_output_view` at `registry.rs:582` returns `None` for
-        // `TargetConfiguration::Pty` unconditionally, so `look.rs:320` never
-        // reaches this. The snapshot handshake itself is correct in
-        // `look_async` (no `blocking_*` on a runtime thread); this sync
-        // `OutputView::look` is intentionally unavailable until the registry
-        // arm is scoped (follow-up). Returning a structured error is smaller
-        // and more honest than a three-branch runtime-flavor dispatcher with a
-        // panic handler for a path nothing calls.
-        Err(TransportError {
-            code: "internal_unexpected_failure".to_string(),
-            reason: "pty look not yet available via relay registry; worker exists but get_output_view returns None until registry arm is scoped (follow-up)".to_string(),
-            details: None,
-        })
+        // Offsets select from the newest end of an ACP replay
+        // buffer; a terminal tail has no equivalent window
+        // origin, so nonzero offsets refuse with the same typed
+        // code tmux uses rather than silently answering the
+        // wrong window.
+        if mode.offset.unwrap_or(0) > 0 {
+            return Err(TransportError {
+                code: "validation_offset_unsupported".to_string(),
+                reason: "offset is only supported for ACP look targets"
+                    .to_string(),
+                details: Some(json!({ "offset": mode.offset })),
+            });
+        }
+        // Synchronous twin of `look_async` for the relay look path,
+        // which runs on a blocking pool (never a runtime worker):
+        // poll the worker handshake with try_send/try_recv and a
+        // bounded prime-wait, mirroring the ACP view's polling
+        // structure. No blocking primitives, so no scheduler
+        // assumptions beyond "the worker thread is making
+        // progress" — which the deadline bounds anyway.
+        let (tx, mut rx) = oneshot::channel();
+        let mut request = Some(SnapshotRequest {
+            inspect_lines: mode.lines.map(|lines| lines as usize),
+            tx,
+        });
+        let deadline = std::time::Instant::now() + mode.prime_timeout;
+        loop {
+            if let Some(pending) = request.take() {
+                match self.shared.snapshot_tx.try_send(pending) {
+                    Ok(()) => {},
+                    Err(tokio::sync::mpsc::error::TrySendError::Full(
+                        unsent,
+                    )) => {
+                        request = Some(unsent);
+                    },
+                    Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
+                        return Err(TransportError {
+                            code: "internal_unexpected_failure".to_string(),
+                            reason: "pty snapshot channel closed; transport not running"
+                                .to_string(),
+                            details: None,
+                        });
+                    },
+                }
+            }
+            match rx.try_recv() {
+                Ok(response) => {
+                    return Ok(snapshot_to_lines_payload(response, &mode));
+                },
+                Err(oneshot::error::TryRecvError::Empty) => {},
+                Err(oneshot::error::TryRecvError::Closed) => {
+                    return Err(TransportError {
+                        code: "internal_unexpected_failure".to_string(),
+                        reason:
+                            "pty snapshot response canceled before delivery"
+                                .to_string(),
+                        details: None,
+                    });
+                },
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(TransportError {
+                    code: "pty_snapshot_prime_timeout".to_string(),
+                    reason: "pty snapshot worker did not answer before the prime deadline"
+                        .to_string(),
+                    details: None,
+                });
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
     }
 }
 

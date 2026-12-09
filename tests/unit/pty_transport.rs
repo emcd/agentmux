@@ -22,8 +22,8 @@ use agentmux::pty::{
 };
 use agentmux::transports::{
     ChoiceMade, DeliveryEnvelope, DeliveryExecutorContext, DeliveryMessage,
-    LookMode, LookSnapshotPayload, StartupContext, SubmissionEvidence,
-    Transport, TransportHealth,
+    LookMode, LookSnapshotPayload, OutputView, StartupContext,
+    SubmissionEvidence, Transport, TransportHealth,
 };
 use regex::Regex;
 use tokio::sync::mpsc;
@@ -135,8 +135,122 @@ async fn pty_look_returns_requested_tail() {
         LookSnapshotPayload::Lines { snapshot_lines }
             if snapshot_lines == vec!["two".to_string(), "three".to_string()]
     ));
+    // The async path enforces the same offset contract.
+    let refused = view
+        .look_async(LookMode {
+            lines: Some(2),
+            offset: Some(1),
+            prime_timeout: Duration::ZERO,
+        })
+        .await;
+    assert!(
+        matches!(
+            refused,
+            Err(ref error) if error.code == "validation_offset_unsupported"
+        ),
+        "async pty look rejects nonzero offset too"
+    );
     drop(view);
     handle.join().expect("snapshot worker");
+}
+
+#[test]
+fn pty_sync_look_returns_scripted_snapshot() {
+    // The synchronous twin of the async handshake above, over the
+    // same scripted worker protocol: proves `look` (not just
+    // `look_async`) speaks the snapshot channel without blocking
+    // primitives that would panic on a runtime thread.
+    let (shared, handle) = shared_with(vec![snapshot("one\ntwo\nthree", 0)]);
+    let view = PtyOutputView::new(shared);
+    let result = view
+        .look(LookMode {
+            lines: Some(2),
+            offset: None,
+            prime_timeout: Duration::from_secs(5),
+        })
+        .expect("sync look snapshot");
+    assert!(matches!(
+        result,
+        LookSnapshotPayload::Lines { snapshot_lines }
+            if snapshot_lines == vec!["two".to_string(), "three".to_string()]
+    ));
+    // A nonzero offset is refused rather than answering the wrong
+    // window, mirroring the tmux arm.
+    let refused = view.look(LookMode {
+        lines: Some(2),
+        offset: Some(1),
+        prime_timeout: Duration::from_secs(5),
+    });
+    assert!(
+        matches!(
+            refused,
+            Err(ref error) if error.code == "validation_offset_unsupported"
+        ),
+        "nonzero pty offset must refuse"
+    );
+    drop(view);
+    handle.join().expect("snapshot worker");
+}
+
+#[test]
+fn pty_look_returns_live_terminal_snapshot() {
+    // A real pty running a shell that prints a marker, then idles:
+    // the synchronous look handshake returns the marker in a
+    // Lines snapshot — the same path the relay drives through the
+    // registry arm. Fails if sync look regresses to unavailable
+    // (and, at the relay level, if the arm stops resolving a
+    // published view).
+    const MARKER: &str = "LOOK-LIVE-pty-snapshot-marker-7f3a";
+    let temporary = tempfile::TempDir::new().expect("temporary directory");
+    let mailbox = Arc::new(StubMailbox::with_entries(Vec::new()));
+    let mut transport = started_pty_running(
+        &mailbox,
+        temporary.path(),
+        format!("sh -c 'echo {MARKER}; sleep 30'"),
+        Duration::from_secs(60),
+    );
+    // The transport publishes its look handle once live.
+    let started = Instant::now();
+    let view = loop {
+        if let Some(view) = transport.give_output() {
+            break view;
+        }
+        assert!(
+            started.elapsed() < LIVE_DEADLINE,
+            "pty transport never went live"
+        );
+        thread::sleep(Duration::from_millis(20));
+    };
+    // The terminal renders async: poll the snapshot for the marker.
+    let started = Instant::now();
+    let snapshot = loop {
+        let snapshot = view
+            .look(LookMode {
+                lines: Some(50),
+                offset: None,
+                prime_timeout: Duration::from_secs(5),
+            })
+            .expect("live pty looks");
+        let LookSnapshotPayload::Lines { snapshot_lines } = &snapshot else {
+            panic!("pty look is always Lines");
+        };
+        if snapshot_lines.iter().any(|line| line.contains(MARKER)) {
+            break snapshot;
+        }
+        assert!(
+            started.elapsed() < LIVE_DEADLINE,
+            "marker never rendered; last: {snapshot_lines:?}"
+        );
+        thread::sleep(Duration::from_millis(50));
+    };
+    let LookSnapshotPayload::Lines { snapshot_lines } = snapshot else {
+        unreachable!("matched Lines above");
+    };
+    assert!(
+        snapshot_lines.iter().any(|line| line.contains(MARKER)),
+        "live snapshot carries the marker: {snapshot_lines:?}"
+    );
+    Transport::shutdown(&mut transport);
 }
 
 fn envelope(

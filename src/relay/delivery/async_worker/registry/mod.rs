@@ -77,6 +77,11 @@ pub(in crate::relay) struct AsyncWorkerEntry {
     /// readiness rather than a generic placeholder.
     pub last_failure: Option<WorkerFailureReason>,
     pub acp_output_view: Option<Arc<dyn OutputView>>,
+    /// The pty worker's published look handle, installed at transport
+    /// build like the ACP view above. Mirrors
+    /// `install_acp_worker_output_view`; see `get_output_view` for
+    /// the per-transport provenance rule.
+    pub pty_output_view: Option<Arc<dyn OutputView>>,
     /// Set once the worker begins its shutdown drain so new sends bounce rather
     /// than landing in a receiver that will no longer be polled. The entry stays
     /// registered (so the shutdown-barrier count still reflects a worker that is
@@ -326,6 +331,7 @@ pub(in crate::relay::delivery) fn register_worker(
                 readiness: None,
                 last_failure: None,
                 acp_output_view: None,
+                pty_output_view: None,
                 closing: false,
                 stopping: false,
                 fail_stopped: false,
@@ -368,6 +374,7 @@ pub(in crate::relay::delivery) fn register_worker_if_absent(
             readiness: None,
             last_failure: None,
             acp_output_view: None,
+            pty_output_view: None,
             closing: false,
             stopping: false,
             fail_stopped: false,
@@ -408,6 +415,7 @@ pub(in crate::relay::delivery) fn register_worker_with_readiness(
                 readiness: Some(readiness),
                 last_failure: None,
                 acp_output_view: None,
+                pty_output_view: None,
                 closing: false,
                 stopping: false,
                 fail_stopped: false,
@@ -705,16 +713,65 @@ pub(in crate::relay) fn get_acp_worker_output_view(
         .and_then(|entry| entry.acp_output_view.clone())
 }
 
+/// Installs the pty worker's published look handle under its worker
+/// key. Mirrors [`install_acp_worker_output_view`], plus the
+/// owner check the ACP publish path lacks (see
+/// `set_worker_readiness_if_owner`): the key is per-target, not
+/// per-generation, so a stale publisher (superseded worker,
+/// respawned-away transport) must never install its view into a
+/// reused slot. The write lands only while the entry still names
+/// this owner; a mismatch is refused silently, like a stale
+/// readiness mirror. Call once a transport builds successfully
+/// (see `build_pty_transport`), so a look issued before any
+/// worker exists keeps the established stale/unavailable answer
+/// instead of racing construction.
+#[cfg(feature = "pty")]
+pub(in crate::relay) fn install_pty_worker_output_view(
+    registry: &AsyncDeliveryRegistry,
+    owner: WorkerOwner,
+    namespace: &str,
+    runtime_directory: &Path,
+    target_session: &str,
+    output_view: Option<Arc<dyn OutputView>>,
+) {
+    let key = build_worker_key(namespace, runtime_directory, target_session);
+    if let Ok(mut workers) = registry.workers.lock()
+        && let Some(entry) = workers.get_mut(&key)
+        && entry.owner == owner
+    {
+        entry.pty_output_view = output_view;
+    }
+}
+
+/// The pty worker's published look handle, if its transport has
+/// built and published one. Absent for unstarted, failed, or
+/// respawned-away workers — the look handler maps that absence to
+/// the same stale/unavailable snapshot as the ACP case.
+pub(in crate::relay) fn get_pty_worker_output_view(
+    registry: &AsyncDeliveryRegistry,
+    namespace: &str,
+    runtime_directory: &Path,
+    target_session: &str,
+) -> Option<Arc<dyn OutputView>> {
+    let key = build_worker_key(namespace, runtime_directory, target_session);
+    registry
+        .workers
+        .lock()
+        .ok()?
+        .get(&key)
+        .and_then(|entry| entry.pty_output_view.clone())
+}
+
 /// Resolves the polymorphic [`OutputView`] handle for a look target, hiding the
 /// per-transport handle provenance from the relay look handler.
 ///
 /// Provenance: a worker-published handle from the delivery registry when present
-/// (ACP today, and any future worker-backed transport), otherwise a
+/// (ACP or pty, published at transport build), otherwise a
 /// config-constructed [`TmuxOutputView`] for tmux members whose output is
 /// addressable directly through the socket. Returns `None` for non-lookable
-/// session types and for an ACP target with no published handle (unstarted,
-/// failed bootstrap, or mid-respawn); the look handler maps that `None` to an
-/// empty stale/unavailable snapshot.
+/// session types and for a worker-backed target with no published handle
+/// (unstarted, failed bootstrap, or mid-respawn); the look handler maps
+/// that `None` to an empty stale/unavailable snapshot.
 pub(in crate::relay) fn get_output_view(
     registry: &AsyncDeliveryRegistry,
     namespace: &str,
@@ -736,12 +793,12 @@ pub(in crate::relay) fn get_output_view(
                 member.id.clone(),
             )))
         },
-        TargetConfiguration::Pty(_) => {
-            // Pty sessions surface look output via the transport's own
-            // PtyOutputView handle; the relay constructs the transport
-            // lazily on first look request.
-            None
-        },
+        TargetConfiguration::Pty(_) => get_pty_worker_output_view(
+            registry,
+            namespace,
+            runtime_directory,
+            member.id.as_str(),
+        ),
         TargetConfiguration::Ui | TargetConfiguration::Pubsub => None,
     }
 }
@@ -867,3 +924,6 @@ pub(in crate::relay::delivery) fn drop_pending_async_tasks_on_stop(
         release_pending_slot(pending);
     }
 }
+
+#[cfg(all(test, feature = "pty"))]
+mod tests;
