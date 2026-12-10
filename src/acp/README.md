@@ -144,7 +144,7 @@ rest of the wedge machinery, because a settled non-prompt frame cannot
 be told apart from a permission dialog or a coder working silently.
 ACP has no elapsed-time bound of its own; the relay's
 submission-timeout watchdog bounds the supervised code's runtime
-instead. It can do so because `submit_envelope_turn` resolves every
+instead. It can do so because the ACP turn submission resolves every
 member at the framed write rather than at the end of the turn, so the
 bound covers the relay's execution and not the agent's inference. A
 respawn gap needs no exemption either: with no live runtime the
@@ -155,7 +155,8 @@ queued and undeclared across one and nothing is bound while it lasts.
 
 A terminal-outcome receipt (a relay/system-originated informational
 turn back to the original sender for a queued message whose delivery
-later resolved to `failed`, `timeout`, or `dropped_on_shutdown`; see
+later resolved to a terminal non-delivery outcome — `failed`,
+`dropped_on_shutdown`, `not_submitted`, or `submission_unknown`; see
 `src/relay/README.md` for the relay-side spawn/route/drop mechanics)
 carries a per-envelope `is_receipt: bool` marker on `DeliveryEnvelope`
 and is rendered by the ACP transport as its own turn with three
@@ -168,13 +169,12 @@ shape-specific behaviors:
   singleton and a receipt behind peers ends the run before it. The agent
   always observes a receipt on a turn by itself, separated from any peer
   message that may be waiting beside it in the mailbox.
-- **No reservation, but a position.** A receipt bypassed relay admission,
-  so it holds no quota reservation — but it does take a mailbox position,
-  because an executor writes only what it peeks and a positionless entry
-  is one nothing delivers. It is declared and acknowledged like any other
-  entry; what follows from the missing reservation is only that its
-  acknowledgment releases none. See `src/relay/delivery-architecture.md`,
-  "Members no reservation covers".
+- **No reservation, but reportable on its own terms.** A receipt bypasses
+  admission entirely (`admitted: false` — nothing was accepted for it,
+  so it holds no quota reservation) and stays reportable on its own
+  terms; the acknowledgment releases none, because there is none to
+  release. See `build_terminal_outcome_receipt` in
+  `src/relay/delivery/async_worker/reporting.rs`.
 - **No quiet window to bypass.** The "receipt bypasses quiescence"
   invariant needs no envelope field to carry it: no transport waits on
   target readiness at all, so a receipt cannot be held behind one. The
@@ -187,8 +187,9 @@ shape-specific behaviors:
   processing the receipt, the chooser enqueues the choice with no
   authorized deciders and the choice request remains pending until a
   terminal cancellation condition fires (relay shutdown, worker
-  respawn invalidation, or session teardown). `submit_envelope_turn`
-  installs a permission handler whenever `ctx.chooser` is present,
+  respawn invalidation, or session teardown). The turn submission
+  (`src/acp/transport/turn.rs`) installs a permission handler whenever
+  `ctx.chooser` is present,
   regardless of the decider list — the receipt's empty deciders affect
   authorization, not handler creation. The handler is the
   `acp-permission-resolver` thread, not a quiet path; an agent that
@@ -200,27 +201,23 @@ shape-specific behaviors:
   write receipt bodies that prompt the agent for a textual
   acknowledgement, not a tool call.
 
-The receipt runs through `submit_envelope_turn` like any other turn
-and surfaces its terminal outcome through the same `SingleDeliveryOutcome`
+The receipt runs through the delivery worker's normal turn path and
+surfaces its terminal outcome through the same `SingleDeliveryOutcome`
 channel every other delivery uses. The framed write is the delivery
 boundary, exactly as for peer traffic; the turn's later completion,
 agent close, or shutdown is observability only. Non-recursion is
-enforced at the relay's single terminal-resolution spawn site; the ACP
-transport never has to know about it.
+enforced at the relay's single terminal-resolution spawn site
+(`deliver_terminal_outcome_receipt` in
+`src/relay/delivery/async_worker/reporting.rs`, gated on `is_receipt`);
+the ACP transport never has to know about it. A receipt routes only to
+the sender's already-live delivery worker and is dropped when the
+sender is not routable — never persisted, never retried, never a
+spawned worker.
 
-`submit_singleton_envelope` is the helper that encapsulates the
-flush-barrier semantics for the receipt's own turn submission; it is
-a thin wrapper around `flush_envelope_group` over a one-element batch.
-The barrier decision (when to
-isolate a receipt from peer traffic) lives one level up, in
-`plan_inner_actions`, which `acp_delivery_task` calls once per head.
-The plan returns a `DeliveryPlan` (peers to absorb into the in-flight
-batch plus a single `BoundaryAction` — return-to-outer-loop, submit
-receipt singleton, or submit raw). `execute_delivery_plan` applies
-the plan against the live transport; the plan itself is pure over
-its closures (`pull_next`, `is_receipt_envelope`, `is_raw_write_item`,
-`should_stop`), which is what makes it testable without spinning up
-the delivery task's blocking submit path. The inline
-`delivery_plan_tests` module exercises the receipt and raw barrier
-rules deterministically and observes each plan's queue remainder so
-the test's continuation matches production.
+The flush-barrier semantics for the receipt's own turn submission live
+in the ACP transport's delivery planning (`src/acp/transport/delivery.rs`):
+a receipt never rides with peer traffic (`receipt_runs` splits every
+peeked run so a receipt at the head is planned as a singleton and a
+receipt behind peers ends the run before it), and one unit at a time is
+planned because the relay accepts one declared-and-unacked unit per
+target.
