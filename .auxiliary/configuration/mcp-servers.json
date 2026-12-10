@@ -1,9 +1,9 @@
 {
   "mcpServers": {
     "agentmux": {
-      "command": "cargo",
+      "command": "mcp-revolver",
       "args": [
-        "run", "--bin", "agentmux", "--",
+        "--", "cargo", "run", "--bin", "agentmux", "--",
         "host", "mcp"
       ]
     },

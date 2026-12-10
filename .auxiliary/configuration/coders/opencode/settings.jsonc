@@ -58,6 +58,8 @@
     "agentmux": {
       "type": "local",
       "command": [
+        "mcp-revolver",
+        "--",
         "cargo",
         "run",
         "--bin",
