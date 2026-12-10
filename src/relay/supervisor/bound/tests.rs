@@ -59,6 +59,19 @@ fn closed_containment() -> PipeReader {
     PipeReader::new(file).expect("nonblocking")
 }
 
+/// Whether a holder pid is still alive, via a null signal that
+/// kills nothing. ESRCH alone means gone; any other outcome
+/// (including EPERM) means the process exists.
+#[cfg(unix)]
+fn holder_alive(pid: u32) -> bool {
+    // SAFETY: signal 0 performs no action on the target.
+    let result = unsafe { libc::kill(pid as libc::pid_t, 0) };
+    if result == 0 {
+        return true;
+    }
+    std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+}
+
 #[test]
 fn direct_child_exit_alone_is_not_cessation() {
     let _serial = super::super::GROUP_TEST_SERIALIZER
@@ -219,17 +232,23 @@ fn setsid_escaped_descendant_still_blocks_cessation() {
     // holds the verdict open. Adapter-side detach is prohibited
     // (see the supervisor README author guide); the supervisor
     // observes and fences it instead of preventing it. The
-    // holder exits on its own after 4s so the test needs no
-    // cleanup kill.
-    let script_path = std::env::temp_dir()
-        .join(format!("supervisor-setsid-{}.sh", std::process::id()));
-    let _scrub = ScrubPaths(vec![script_path.clone()]);
+    // holder writes its post-setsid pid to a receipt file, then
+    // waits on a test-controlled release file (30s bounded
+    // fallback so a dead test never strands it). The test proves
+    // escape happened and the write end is still held before any
+    // cessation verdict is attributed to the product — PID
+    // liveness alone cannot prove FD ownership. All three paths
+    // live in a private tempdir, so no stale receipt from an
+    // earlier run can false-pass the wait.
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let script_path = dir.path().join("holder.sh");
+    let ready_path = dir.path().join("holder.ready");
+    let release_path = dir.path().join("holder.release");
     let sleeper = {
         let path = script_path.clone();
-        let _ = std::fs::remove_file(&path);
         std::fs::write(
             &path,
-            "#!/bin/sh\n(setsid sleep 4 >&- 2>/dev/null &)\nexit 0\n",
+            "#!/bin/sh\n(setsid sh -c 'echo $$ > \"${0%.sh}.ready\"; i=0; while [ ! -f \"${0%.sh}.release\" ] && [ \"$i\" -lt 30 ]; do sleep 1; i=$((i + 1)); done; exit 0' \"$0\" >&- 2>/dev/null &)\nexit 0\n",
         )
         .expect("script writes");
         #[cfg(unix)]
@@ -279,26 +298,100 @@ fn setsid_escaped_descendant_still_blocks_cessation() {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     assert!(exited, "script child exits at once");
-    // Exit, stdout EOF, and an empty group all hold — the
-    // escaped grandchild left the group — yet cessation must
-    // stay refused while it holds the containment fd.
+    // Escape receipt: the holder signals post-setsid readiness
+    // with its own pid. A missing receipt fails here loudly
+    // (spawn or setsid failure) instead of surfacing later as a
+    // confusing fence verdict. The private tempdir means the
+    // file can only come from this run's holder.
+    let holder_pid: u32 = {
+        let mut pid = None;
+        for _ in 0..200 {
+            let text =
+                std::fs::read_to_string(&ready_path).unwrap_or_default();
+            if let Ok(parsed) = text.trim().parse::<u32>() {
+                pid = Some(parsed);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        pid.expect("holder signalled post-setsid escape")
+    };
+    // Exit and stdout EOF hold while the retained zombie keeps
+    // the group occupied — yet cessation must stay refused
+    // while the escaped grandchild holds the containment fd.
+    // The group conjunct is overdetermined here by design: the retained
+    // zombie leader keeps it false until the owner reaps, so
+    // this first refusal is not yet a containment discriminator.
+    // The containment probe is the proof of FD ownership (a live
+    // pid alone cannot prove it); the pid check discriminates a
+    // dead holder from a fence hole before the verdict is read.
+    assert_eq!(
+        super::super::process::process_group_empty(inner.process.id()),
+        Some(false),
+        "retained zombie leader still occupies the group"
+    );
+    let containment_open =
+        inner.containment.as_mut().map(|reader| reader.is_eof());
+    assert_eq!(
+        containment_open,
+        Some(Some(false)),
+        "containment write end is still held at first observation"
+    );
+    assert!(
+        holder_alive(holder_pid),
+        "escaped holder process is alive at first observation"
+    );
     assert!(
         !observe_cessation(&mut inner),
-        "escaped holder blocks cessation despite empty group"
+        "escaped holder blocks cessation despite drained pipes"
     );
     inner.process.terminate();
-    // Collect our zombie: the retained leader must not block
-    // the group check by itself — the escaped holder still
-    // blocks via the containment hold instead.
-    let _ = inner.process.wait();
+    // Collect our zombie with a successful owner reap: the
+    // retained leader must not block the group check by itself
+    // — the escaped holder still blocks via the containment
+    // hold instead.
+    let reap = inner.process.wait();
+    assert!(reap.is_ok(), "owner reap of the exited leader succeeds");
     // Group kill cannot reach the escaped holder: still
     // refused. (A group-contained holder would certify here.)
+    // Every non-containment conjunct is established first —
+    // exited leader, drained stdout, emptied original group —
+    // so the refusal below isolates containment as the sole
+    // blocker, and only the holder's release may lift it.
+    assert_eq!(
+        inner.process.has_exited(),
+        Some(true),
+        "reaped leader reports exited"
+    );
+    let stdout_drained = inner.reader.as_mut().map(|reader| reader.is_eof());
+    assert_eq!(
+        stdout_drained,
+        Some(Some(true)),
+        "protocol stdout is fully drained"
+    );
+    assert_eq!(
+        super::super::process::process_group_empty(inner.process.id()),
+        Some(true),
+        "original group is empty after owner reap"
+    );
+    let containment_open =
+        inner.containment.as_mut().map(|reader| reader.is_eof());
+    assert_eq!(
+        containment_open,
+        Some(Some(false)),
+        "containment write end is still held after group kill"
+    );
+    assert!(
+        holder_alive(holder_pid),
+        "escaped holder process is alive after group kill"
+    );
     assert!(
         !observe_cessation(&mut inner),
         "group kill cannot reach the escaped holder"
     );
-    // The holder exits on its own: only then is full cessation
-    // observed — no orphan, no wedged verdict.
+    // Release the holder: only now may full cessation certify —
+    // no orphan, no wedged verdict.
+    std::fs::write(&release_path, "release").expect("release writes");
     let mut ceased = false;
     for _ in 0..400 {
         if observe_cessation(&mut inner) {
@@ -307,9 +400,8 @@ fn setsid_escaped_descendant_still_blocks_cessation() {
         }
         std::thread::sleep(std::time::Duration::from_millis(25));
     }
-    assert!(ceased, "exited holder releases full cessation");
+    assert!(ceased, "released holder completes full cessation");
     let _ = inner.process.wait();
-    let _ = std::fs::remove_file(&sleeper);
 }
 
 #[test]
