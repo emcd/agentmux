@@ -36,6 +36,16 @@ The MCP server advertises:
 - `raww`: write raw text directly to one target session.
 - `send`: deliver to explicit targets or broadcast.
 
+Eleven tools total. Outside the tool surface the server also
+answers SEP-2575 `server/discover` at any time — including before
+`initialize` — with the supported protocol versions (including
+`2026-07-28`), the tools capability, and the server instructions;
+discovery probes must carry the per-request `_meta` keys
+(`io.modelcontextprotocol/protocolVersion`,
+`io.modelcontextprotocol/clientCapabilities`). `tools/list`
+answers on a metadata-bearing request with or without a prior
+`initialize`.
+
 See [`src/mcp/README.md`](../../src/mcp/README.md) for detailed MCP
 command semantics, validation behavior, error mapping, and module
 layout.
@@ -51,8 +61,12 @@ layout.
   separately — its messages resolve `not_submitted` after
   `[delivery].unreachable-dwell-ms`. See [How long a delivery can
   wait](maintainer-configuration-guide.md#how-long-a-delivery-can-wait).
-- Pty sessions use the same look bounds as Tmux (the relay truncates
-  to `mode.lines` rows). Pty grid dimensions are configured per-coder
+- Pty sessions answer `look` from a fresh worker-published
+  snapshot with the same bounds as Tmux (`[1, 1000]`, default 120
+  rows): the pty worker truncates its terminal tail to the requested
+  window (a nonzero `offset` is rejected with
+  `validation_offset_unsupported`, since a terminal tail has no ACP
+  replay origin). Pty grid dimensions are configured per-coder
   under `[coders.<id>.pty]` (`cols`, `rows`).
 - Terminal completion is correlated out-of-band by `message_id`.
 

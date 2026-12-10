@@ -132,9 +132,30 @@ reachability is deliberately *not* part of it — a complete context is ready ev
 when the relay is down, and reachability surfaces per request as
 `relay_unavailable`.
 
+## Protocol and Discovery
+
+The server speaks MCP over stdio through rmcp 3.11. Two protocol
+operations exist outside the tool surface:
+
+- `initialize` negotiates the protocol version once per session, the
+  standard MCP handshake. Tool inventory is negotiated here for
+  clients that enumerate after the handshake.
+- `server/discover` (SEP-2575) answers at any time — including
+  before `initialize` — with the supported protocol versions
+  (including `2026-07-28`), the tools capability, and the server
+  instructions. Discovery-first clients must carry the SEP-2575
+  per-request `_meta` keys
+  (`io.modelcontextprotocol/protocolVersion`,
+  `io.modelcontextprotocol/clientCapabilities`); the server rejects
+  a probe whose `_meta` lacks them.
+- `tools/list` enumerates the eleven tools above at any time on a
+  metadata-bearing request, with or without a prior `initialize`.
+
 ## Data Flow
 
-1. MCP client calls `list`, `look`, `choose`, `updown`, `raww`, or `send`.
+1. MCP client calls one of the relay-backed tools (`list`, `look`,
+   `choose`, `updown`, `new`, `change`, `drop`, `link`, `raww`, or
+   `send`).
 2. MCP client can call `help` to discover tool and command schemas. The
    `help` tool does not reach the relay — it composes a JSON response
    from the in-memory tool catalog and the parameter schemas in
@@ -358,11 +379,12 @@ when the relay is down, and reachability surfaces per request as
 - `McpServer`
   - `pub(crate) state: Arc<McpState>` plus a composed
     `ToolRouter<Self>`. The router is built once in
-    `McpServer::new()` by adding the nine per-tool routers in
+    `McpServer::new()` by adding the eleven per-tool routers in
     registration order — `tool_router_list + tool_router_help +
     tool_router_send + tool_router_look + tool_router_raww +
     tool_router_choose + tool_router_updown + tool_router_new +
-    tool_router_change` — via the `Add` impl on `ToolRouter`.
+    tool_router_change + tool_router_drop + tool_router_link` —
+    via the `Add` impl on `ToolRouter`.
 - `SendParams`, `ListParams`, `LookParams`, `ChooseParams`,
   `UpdownParams`, `NewParams`, `ChangeParams`, `RawwParams`,
   `HelpParams`
@@ -397,10 +419,10 @@ when the relay is down, and reachability surfaces per request as
 - `server/handlers/`
   - One file per MCP tool: `list.rs`, `help.rs`, `send.rs`,
     `look.rs`, `raww.rs`, `choose.rs`, `updown.rs`, `new.rs`,
-    `change.rs`. See `handlers/README.md` for the per-tool pattern
-    and tool inventory. The `pub(super) state` field on
-    `McpServer` (defined in `service.rs`) is visible from these
-    sibling impl blocks.
+    `change.rs`, `drop.rs`, `link.rs`. See `handlers/README.md`
+    for the per-tool pattern and tool inventory. The
+    `pub(super) state` field on `McpServer` (defined in
+    `service.rs`) is visible from these sibling impl blocks.
 - `params.rs`
   - MCP tool parameter and meta-tool argument schemas plus shared
     command constants.
