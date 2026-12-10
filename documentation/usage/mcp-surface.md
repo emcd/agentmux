@@ -50,8 +50,25 @@ See [`src/mcp/README.md`](../../src/mcp/README.md) for detailed MCP
 command semantics, validation behavior, error mapping, and module
 layout.
 
+## Stateless discovery (SEP-2575)
+
+The MCP server answers `server/discover` with versions, capabilities,
+and instructions both before and after the `initialize` handshake
+(rmcp 3.11; `rmcp` and `rmcp-macros` pinned to exactly `3.11.0`), so
+discovery-first clients connect without the session terminating first.
+This is protocol-level capability discovery, distinct from the relay
+namespace/principal discovery behind `list`.
+
 ## Delivery behavior
 
+- Per-target send outcomes are relay-authored delivery evidence:
+  `delivered` (terminal success), `failed` (with `reason`/`reason_code`
+  when available), `not_submitted` (positive evidence nothing was
+  written — the target stayed unreachable past the dwell bound),
+  `submission_unknown` (an effect cannot be excluded — e.g. an
+  unterminated pty write), `dropped_on_shutdown`,
+  `peer_unavailable` (a cross-relay target whose peer could not be
+  reached), and `queued` (accepted, terminal outcome still pending).
 - No elapsed-time bound applies to how long an entry waits for a
   reachable target to peek and write it, on any transport, and there is
   no per-call operator override. Readiness is judged inside the owning

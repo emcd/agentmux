@@ -65,6 +65,18 @@ operation bundle. A concrete bundle namespace supplies itself; omitted
 namespace and `--namespace '*'` fan-out still require associated/default
 context.
 
+## Transient one-shot connections
+
+One-shot commands open a transient relay connection: one Hello plus one
+request, then the connection drops. The Hello asks for transient
+(non-claiming) delivery, so a one-shot never contends for the live
+identity claim — a running TUI session and same-identity CLI one-shots
+operate concurrently under one principal with no identity-claim
+conflict. Authentication, authorization, and response routing are
+unchanged; only registry presence (and its revocation targeting) is
+skipped. The TUI, by contrast, holds a persistent claim on its session
+for the life of the run; see [tui.md](tui.md).
+
 ## Bare `agentmux` dispatch
 
 Without a subcommand, the binary dispatches based on whether standard

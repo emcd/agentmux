@@ -34,6 +34,16 @@ Relay lifecycle:
   or via `agentmux host relay` directly. A relay that is already running when
   the TUI starts is left untouched on TUI exit.
 
+Session claim:
+
+- The TUI holds a persistent identity claim on its session for the life
+  of the run.
+- CLI one-shot commands under the same identity connect transiently (no
+  claim), so they run concurrently with a live TUI instead of timing out
+  on an identity-claim conflict.
+- A second persistent claimant on one identity — two live TUIs as the
+  same session — is refused with an error naming the holding identity.
+
 ## Screen Modes
 
 The TUI has two co-equal top-level screen modes. Exactly one is active at a
@@ -521,6 +531,9 @@ Delivery outcomes:
   - tmux look snapshots render line payloads directly.
   - ACP look snapshots render structured entries by kind:
     `user`, `agent`, `cognition`, `invocation`, `result`, `update`.
+  - Pty look snapshots render worker-published terminal tails (fresh
+    snapshots under the requested `lines` bound). `offset` is ACP-only
+    and rejected for pty targets with `validation_offset_unsupported`.
 - Write dispatch from Interaction mode routes through relay `raww`; delivery is
   asynchronous. The write is acknowledged immediately as `queued`, and its
   terminal outcome arrives later as a `delivery_outcome` stream event.

@@ -367,7 +367,9 @@ The starter template ships one entry: `user@GLOBAL` mapped to the
 
 Read-only operational defaults for the interactive surfaces (TUI,
 CLI), kept separate from `users.toml`. The starter template is a fully
-commented all-defaults file with two optional keys:
+commented all-defaults file; its two scalar keys are starter examples,
+not the whole surface (a `[bindings]` group lives here too — see the
+[TUI guide](tui.md#configuring-bindings)):
 
 - `default-bundle` — the bundle the TUI browses by default, and the
   bundle one-shot `agentmux send` uses when `--bundle` is omitted.
@@ -376,7 +378,9 @@ commented all-defaults file with two optional keys:
 - `theme` — the named built-in TUI theme (`default`, `contrast`).
   Omit for the default look. An unknown or blank name fails at TUI
   launch and at `agentmux check configuration` with the built-ins
-  listed; other `ui.toml` readers ignore the key.
+  listed; other `ui.toml` readers skip only the name check (a
+  non-string value still fails shared typed TOML parsing as malformed
+  `ui.toml`).
 
 A missing `ui.toml` resolves to no configured defaults. This file is
 read-only: Agentmux never writes to it.

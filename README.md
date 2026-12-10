@@ -152,6 +152,19 @@ artifact locations, see
     does not pull it), wired throughout `src/pty/` with `portable-pty` child
     management. Full Tmux-parity graduation remains deferred — see the
     transport details in `src/pty/README.md`.
+- Executable boundary (binaries):
+  - `agentmux` is the only wire-speaking operator binary: relay host, MCP
+    host, one-shot CLI, and TUI. The relay supervises isolated
+    `agentmux-adapter` reference-adapter processes over the frozen
+    agent-adapter wire; per-transport adapter executables (ACP, Pty) are
+    follow-on work and today's transports run in-process.
+  - `agentmux-acp` is a standalone ACP TUI driver for exercising an ACP
+    agent directly — not a wire adapter.
+  - `agentmux-pty` is a `libghostty-vt` smoke POC behind the default-off
+    `pty` Cargo feature — not a wire adapter, and never spawned by the
+    relay.
+  - There is no tmux adapter binary: tmux is hosting, driven in-process.
+    Daily operation needs only `agentmux`.
 
 Both host modes use shared, layered runtime roots for configuration
 (`--configuration-directory` / `AGENTMUX_CONFIGURATION_DIRECTORY`,
