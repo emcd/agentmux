@@ -475,7 +475,7 @@ mod tests {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         use std::process::Stdio;
-        let mut child = std::process::Command::new("/bin/cat")
+        let mut child = std::process::Command::new("cat")
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .spawn()

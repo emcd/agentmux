@@ -4,11 +4,7 @@ use super::*;
 use std::sync::Mutex;
 
 fn config() -> AdapterSupervisorConfig {
-    AdapterSupervisorConfig::minimal(
-        "/bin/echo",
-        "alpha",
-        AdapterProfile::Generic,
-    )
+    AdapterSupervisorConfig::minimal("echo", "alpha", AdapterProfile::Generic)
 }
 
 /// A `sleep 30` script file, never a direct `sh`/`sleep`
@@ -91,11 +87,11 @@ fn spawn_and_terminate_true() {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut true_config = config();
-    true_config.executable = "/bin/true".to_string();
+    true_config.executable = "true".to_string();
     let mut child = SupervisedProcess::spawn(&true_config).expect_launched();
     assert!(child.take_stdin().is_some());
     assert!(child.take_stdout().is_some());
-    // /bin/true exits at once: cessation is prompt.
+    // `true` exits at once: cessation is prompt.
     let mut waited = false;
     for _ in 0..100 {
         if child.has_exited() == Some(true) {
@@ -230,7 +226,7 @@ fn signal_probe_records_custodied_escalation_order() {
 /// Custody lost suppresses every numeric signal: after an
 /// external reap the probe records nothing (no killpg is even
 /// attempted against the possibly-recycled number) and both
-/// calls fail closed as uncertain. Uses /bin/true rather than
+/// calls fail closed as uncertain. Uses `true` rather than
 /// the sleeper script: the child only needs to exit so the
 /// blocking reap returns at once — no 30s wait, no aliveness
 /// window for the reaper to race.
@@ -241,7 +237,7 @@ fn uncertain_custody_suppresses_all_numeric_signals() {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut true_config = config();
-    true_config.executable = "/bin/true".to_string();
+    true_config.executable = "true".to_string();
     let mut child = SupervisedProcess::spawn(&true_config).expect_launched();
     let pid = child.id();
     child.set_signal_probe(Some(Mutex::new(Vec::new())));
