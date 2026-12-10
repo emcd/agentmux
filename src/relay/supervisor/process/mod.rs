@@ -476,7 +476,12 @@ impl SupervisedProcess {
         if self.signaling_revoked || self.reaped {
             return SignalOutcome::AlreadyGone;
         }
-        if self.custody_lost() {
+        // Single tri-state custody observation authorizes the
+        // syscall: a failed observation refuses outright and is
+        // never collapsed into a proceed decision, so no numeric
+        // signal issues without PID custody. WNOWAIT keeps the
+        // zombie (and PID ownership) through the poll.
+        if self.observe_custody().is_none() {
             return SignalOutcome::Uncertain(
                 "reaper error: PID custody lost".to_string(),
             );
@@ -498,7 +503,7 @@ impl SupervisedProcess {
         if self.signaling_revoked || self.reaped {
             return SignalOutcome::AlreadyGone;
         }
-        if self.custody_lost() {
+        if self.observe_custody().is_none() {
             return SignalOutcome::Uncertain(
                 "reaper error: PID custody lost".to_string(),
             );
@@ -507,22 +512,26 @@ impl SupervisedProcess {
         self.emit_signal(libc::SIGKILL)
     }
 
-    /// Live PID-custody re-validation: true (and the flag set)
-    /// unless the reaper cleanly reports our child running or
-    /// exited. Between this check and the group's signal there
-    /// is no race to close: our child is unreaped here, and an
-    /// unreaped child pins its PID — the number cannot be
-    /// recycled under us. The check exists only to catch the
-    /// already-reaped case (an external waiter freed the number),
-    /// where signaling could hit a recycled group.
-    fn custody_lost(&mut self) -> bool {
+    /// Live PID-custody re-validation: `Some` (running or exited)
+    /// when the reaper cleanly reports, `None` once a reaper
+    /// error is seen or observed. Between this check and the
+    /// group's signal there is no race to close under the
+    /// owner module's exclusive-waiter premise — our child stays
+    /// unreaped because only the owner reaps it, so an unreaped
+    /// child pins its PID and the number cannot be recycled
+    /// under us; a foreign waiter that reaps first surfaces as
+    /// `None` and refuses instead. The check exists only to
+    /// catch the already-reaped case (an external waiter freed
+    /// the number), where signaling could hit a recycled group.
+    /// This is the sole observation on the signal path: its
+    /// result both authorizes the syscall and (via `None`)
+    /// refuses it, so a failed observation can never fall
+    /// through to a numeric signal.
+    fn observe_custody(&mut self) -> Option<bool> {
         if self.reaper_error_seen {
-            return true;
+            return None;
         }
-        if self.has_exited().is_none() {
-            return true;
-        }
-        false
+        self.has_exited()
     }
 
     /// Emits one group signal: recorded on the test probe when
@@ -787,10 +796,15 @@ pub enum SignalOutcome {
 /// Whether a process group has any live members, via a null
 /// signal that kills nothing. `Some(true)` means no such group
 /// (empty); `Some(false)` means members exist; `None` is
-/// uncertain. Group escape (a descendant that re-setsids out of
-/// the group) is outside this observation: with no pipe FD held
-/// it is invisible, and the supervisor treats unprovable
-/// cessation as failed/stopped rather than certifying it.
+/// uncertain. XNU answers EPERM — not ESRCH — for a group whose
+/// members are all unreaped zombies, where Linux reports the
+/// group present: EPERM still proves the group exists, so it is
+/// not empty, and the retained zombie keeps blocking until
+/// reaped, exactly as on Linux. Group escape (a descendant that
+/// re-setsids out of the group) is outside this observation:
+/// with no pipe FD held it is invisible, and the supervisor
+/// treats unprovable cessation as failed/stopped rather than
+/// certifying it.
 #[cfg(unix)]
 pub fn process_group_empty(child_pid: u32) -> Option<bool> {
     let group = child_pid as libc::pid_t;
@@ -802,13 +816,21 @@ pub fn process_group_empty(child_pid: u32) -> Option<bool> {
     if error.raw_os_error() == Some(libc::ESRCH) {
         return Some(true);
     }
+    if error.raw_os_error() == Some(libc::EPERM) {
+        return Some(false);
+    }
     None
 }
 
 /// Signals the whole process group so every in-group descendant
 /// receives it, not just the direct child. Returns how the signal
 /// landed; discarding it would turn an unproven kill into
-/// certified cessation.
+/// certified cessation. A denial stays `Uncertain` even when the
+/// leader already exited: XNU reports EPERM for a zombie-only
+/// group, but the same errno can refuse a live member through
+/// MAC policy, so EPERM establishes no delivery and no
+/// zombie-only shape — only the owner's reap-and-recheck
+/// completes the proof.
 #[cfg(unix)]
 fn signal_group(child_pid: u32, signal: libc::c_int) -> SignalOutcome {
     let group = child_pid as libc::pid_t;

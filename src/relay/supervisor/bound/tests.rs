@@ -687,11 +687,20 @@ fn trait_route_parks_without_owner_reap() {
     assert!(exited, "true exits at once");
     // Trait-equivalent drive with a short bound: mark, one TERM,
     // observe. No KILL, no reap — the zombie parks the verdict.
+    // The contract is bounded non-cessation, not signal success:
+    // on an already-exited leader the TERM may land (Linux) or
+    // report honest uncertainty (XNU answers EPERM for
+    // zombie-only groups, which also refuses live members under
+    // MAC policy) — either way nothing may certify here.
     bound.fence_generation();
-    assert_eq!(
-        bound.terminate(),
-        super::super::process::SignalOutcome::Signaled,
-        "single TERM reaches the owned group"
+    let route_outcome = bound.terminate();
+    assert!(
+        matches!(
+            route_outcome,
+            super::super::process::SignalOutcome::Signaled
+                | super::super::process::SignalOutcome::Uncertain(_)
+        ),
+        "one TERM issues without certifying anything"
     );
     let start = std::time::Instant::now();
     let mut certified = false;
@@ -708,8 +717,8 @@ fn trait_route_parks_without_owner_reap() {
     );
     assert_eq!(
         bound.fence_handle().last_signal(),
-        Some(super::super::process::SignalOutcome::Signaled),
-        "the trait-route TERM is recorded"
+        Some(route_outcome),
+        "the trait-route outcome is recorded as returned, never manufactured"
     );
     // The owner path completes where the trait route parks.
     assert!(
