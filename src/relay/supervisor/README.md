@@ -12,12 +12,43 @@ from adapter declarations.
 | File | Owns |
 |------|------|
 | `owner.rs` | The supervisor: slot state machine, launch/bind, retire, admit, teardown. The only path that spends generations or publishes replacements. |
-| `bound.rs` | A bound generation: child, pipes, fence, cessation predicate. |
-| `process.rs` | Spawning (own process group, piped stdio, containment pipe) and out-of-band signaling with recorded outcomes. |
+| `bound/` (`mod.rs` + `tests.rs`) | A bound generation: child, pipes, fence, cessation predicate. |
+| `process/` (`mod.rs` + `tests.rs`) | Spawning (own process group, piped stdio, containment pipe) and out-of-band signaling with recorded outcomes. |
 | `bind.rs` | Hello validation, limit resolution, envelope checks. |
 | `generation.rs` | Instance-bound monotonic generation ledger. |
 | `store.rs` | Per-generation immutable resume namespaces, explicit import, hydration. |
 | `fence.rs` / `lifecycle.rs` / `watchdog.rs` / `pipe.rs` / `config.rs` / `failures.rs` | Fence primitive, lifecycle events, in-flight bounds, bounded pipe IO, config validation, typed failures. |
+
+## What gets spawned
+
+Exactly one thing: the configured adapter executable. The
+operator names it in `AdapterSupervisorConfig::executable` (plus
+`args` and `env`); the supervisor adds the target, profile, and
+executable flags itself and launches the child in its own
+process group with piped stdio. The `profile` selects which wire
+shape the child speaks: `generic` or `acp`.
+
+No production transport constructs a supervisor config today —
+the supervisor is exercised by tests, not by live traffic. In
+particular:
+
+- The only wire-adapter binary in the repo is the reference
+  `agentmux-adapter`: scripted TOML-fixture turns over stdio for
+  the frozen wire. Nothing in the relay launches it in
+  production; tests point the supervisor at it (or at fixture
+  scripts) to prove the fencing.
+- `agentmux-acp` is a standalone ACP TUI driver, not a wire
+  adapter. The relay never spawns it.
+- `agentmux-pty` is a libghostty-vt smoke POC for operators.
+  The relay never spawns it either; it builds its own
+  `PtyTransport` per target.
+- There is no tmux adapter binary. tmux is hosting, not an
+  adapter.
+
+Real per-transport adapter executables — the binaries each
+transport will actually supervise in production — are
+follow-on work: config schema, selection, and deployment are
+not decided here.
 
 ## Lifecycle
 
@@ -227,7 +258,13 @@ so adapters must be written to die cleanly:
 
 Unix with process groups and POSIX pipes. Spawn refuses with a
 typed permanent fault when the containment pipe cannot be
-installed. History: a Linux-only seccomp detach filter existed
+installed. XNU (macOS) answers `EPERM` — not `ESRCH` — for a
+`killpg` against a group whose members are all unreaped
+zombies, where Linux reports the group present; the fence
+reads that `EPERM` as group-exists (never as cessation) and a
+real group signal that draws `EPERM` stays honestly
+`Uncertain`, so the zombie-until-reaped shape holds on both.
+History: a Linux-only seccomp detach filter existed
 briefly to make escape impossible; it was removed as
 over-engineering in favor of observation plus this guide — the
 full filter, its synthetic-ABI policy tests, and the rationale
