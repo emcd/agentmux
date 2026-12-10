@@ -4,7 +4,7 @@
 use rmcp::{
     ErrorData as McpError,
     handler::server::wrapper::Parameters,
-    model::{CallToolResult, Content},
+    model::{CallToolResult, ContentBlock},
     tool, tool_router,
 };
 use serde_json::{Map, Value, json};
@@ -143,7 +143,7 @@ impl McpServer {
                         "written": written_path.is_some(),
                     }),
                 );
-                Ok(CallToolResult::success(vec![Content::json(
+                Ok(CallToolResult::success(vec![ContentBlock::json(
                     Value::Object(response),
                 )?]))
             },
@@ -228,7 +228,7 @@ impl McpServer {
                         "principal_id": response["principal_id"],
                     }),
                 );
-                Ok(CallToolResult::success(vec![Content::json(
+                Ok(CallToolResult::success(vec![ContentBlock::json(
                     Value::Object(response),
                 )?]))
             },

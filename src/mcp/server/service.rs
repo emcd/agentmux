@@ -11,7 +11,7 @@ use anyhow::Result;
 use rmcp::{
     ServiceExt,
     handler::server::router::tool::ToolRouter,
-    model::{ServerCapabilities, ServerInfo},
+    model::{ServerCapabilities, ServerConfig},
     tool_handler,
     transport::stdio,
 };
@@ -375,7 +375,7 @@ impl McpServer {
 
 #[tool_handler(router = self.tool_router)]
 impl rmcp::ServerHandler for McpServer {
-    fn get_info(&self) -> ServerInfo {
+    fn get_info(&self) -> ServerConfig {
         const BASE: &str =
             "agentmux MCP server for tmux-backed multi-agent coordination.";
         let instructions = if self.is_associated() {
@@ -396,7 +396,7 @@ impl rmcp::ServerHandler for McpServer {
                  `{UNASSOCIATED_SERVER_REMEDY}`."
             )
         };
-        ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_instructions(instructions)
     }
 }

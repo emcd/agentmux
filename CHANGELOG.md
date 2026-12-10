@@ -34,6 +34,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   TUI/CLI coexistence on one identity — with per-request credential
   re-verification, a single-request bound, and bounded idle reaping
   (decision record 0006).
+- **SEP-2575 stateless-discovery support:** the MCP server answers
+  `server/discover` with versions, capabilities, and instructions,
+  both before and after the `initialize` handshake, via the rmcp 3.11
+  upgrade (rmcp and rmcp-macros pinned to exactly 3.11.0). Clients
+  that probe discovery first no longer see the session terminate.
 
 ### Fixed
 

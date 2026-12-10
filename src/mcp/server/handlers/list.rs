@@ -6,7 +6,7 @@ use std::path::Path;
 use rmcp::{
     ErrorData as McpError,
     handler::server::wrapper::Parameters,
-    model::{CallToolResult, Content},
+    model::{CallToolResult, ContentBlock},
     tool, tool_router,
 };
 use serde_json::json;
@@ -142,7 +142,7 @@ impl McpServer {
                 "bundle_count": response["bundles"].as_array().map_or(0, |value| value.len()),
             }),
         );
-        Ok(CallToolResult::success(vec![Content::json(response)?]))
+        Ok(CallToolResult::success(vec![ContentBlock::json(response)?]))
     }
 
     fn list_decisions(
@@ -184,7 +184,9 @@ impl McpServer {
                         "pending_count": pending_count,
                     }),
                 );
-                Ok(CallToolResult::success(vec![Content::json(response)?]))
+                Ok(CallToolResult::success(vec![ContentBlock::json(
+                    response,
+                )?]))
             },
             Ok(RelayResponse::Error { error }) => {
                 emit_inscription(
@@ -256,7 +258,9 @@ impl McpServer {
                     "mcp.tool.list.principals.success",
                     &json!({"relay": relay, "namespace": namespace, "bundle_count": bundle_count}),
                 );
-                Ok(CallToolResult::success(vec![Content::json(response)?]))
+                Ok(CallToolResult::success(vec![ContentBlock::json(
+                    response,
+                )?]))
             },
             Ok(other) => Err(self.map_nonsuccess_relay_response(
                 "mcp.tool.list.principals",
@@ -317,7 +321,9 @@ impl McpServer {
                     "mcp.tool.list.namespaces.success",
                     &json!({"relay": relay, "namespace_count": namespace_count}),
                 );
-                Ok(CallToolResult::success(vec![Content::json(response)?]))
+                Ok(CallToolResult::success(vec![ContentBlock::json(
+                    response,
+                )?]))
             },
             Ok(other) => Err(self.map_nonsuccess_relay_response(
                 "mcp.tool.list.namespaces",
@@ -362,7 +368,9 @@ impl McpServer {
                     "mcp.tool.list.relays.success",
                     &json!({"relay_count": relay_count}),
                 );
-                Ok(CallToolResult::success(vec![Content::json(response)?]))
+                Ok(CallToolResult::success(vec![ContentBlock::json(
+                    response,
+                )?]))
             },
             Ok(other) => Err(self
                 .map_nonsuccess_relay_response("mcp.tool.list.relays", other)),
