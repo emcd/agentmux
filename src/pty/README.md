@@ -51,6 +51,15 @@ are documented in `documentation/development/README.md` Zig-free Pty Builds.
 - `state` — cross-thread shared state (`PtyShared`, `PtyConfigSnapshot`,
   `SnapshotRequest`/`SnapshotResponse`) plus the look consumer
   (`PtyOutputView`) and the prompt-readiness predicate (`prompt_satisfied`).
+  Look runs through the worker-published registry view: `build_pty_transport`
+  publishes the transport's view into the delivery registry once the build
+  succeeds (one construction site covers both election paths), and the relay
+  look handler resolves pty members through it. The sync look drives the
+  snapshot handshake with a bounded prime-wait poll; a member with no
+  published view (unstarted, failed, or respawned-away worker) answers
+  stale/unavailable under a pty-named code, and nonzero offsets are
+  refused (`validation_offset_unsupported`) since pty snapshots are
+  tail windows only.
 - `transport` — `PtyTransport` facade (struct, `Transport`/`GenerationFence` impls, `PtyTargetConfiguration`); `transport::lifecycle` owns bring-up (`startup_inner`, `StartupGuard`, bounded `observe_thread_finished`); `transport::runtime` owns the `!Send` terminal worker/reader threads (`run_worker`, `run_reader`, handlers, snapshot render, `publish`). `delivery` remains `src/pty/delivery.rs` (worker-thread `Delivery` state machine).
 
 ## Terminal-outcome receipt rendering
