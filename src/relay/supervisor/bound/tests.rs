@@ -4,11 +4,11 @@ use super::*;
 
 fn config_for(executable: &str, args: Vec<String>) -> AdapterSupervisorConfig {
     let mut config = AdapterSupervisorConfig::minimal(
-        "/bin/true",
+        "true",
         "alpha",
         AdapterProfile::Generic,
     );
-    if executable != "/bin/true" {
+    if executable != "true" {
         config.executable = executable.to_string();
     }
     config.args = args;
@@ -78,7 +78,7 @@ fn direct_child_exit_alone_is_not_cessation() {
     let reader_file: std::fs::File =
         unsafe { std::fs::File::from_raw_fd(reader_raw) };
     let _holder = unsafe { std::fs::File::from_raw_fd(holder_raw) };
-    let config = config_for("/bin/true", vec![]);
+    let config = config_for("true", vec![]);
     let mut process = match SupervisedProcess::spawn(&config) {
         LaunchOutcome::Launched(child) => child,
         LaunchOutcome::Refused(failure) => {
@@ -143,7 +143,7 @@ fn output_independent_descendant_blocks_cessation() {
             .join(format!("supervisor-holder-{}.sh", std::process::id()));
         std::fs::write(
             &path,
-            "#!/bin/sh\n(/bin/sleep 30 >&- 2>/dev/null &)\nexit 0\n",
+            "#!/bin/sh\n(sleep 30 >&- 2>/dev/null &)\nexit 0\n",
         )
         .expect("script writes");
         #[cfg(unix)]
@@ -229,7 +229,7 @@ fn setsid_escaped_descendant_still_blocks_cessation() {
         let _ = std::fs::remove_file(&path);
         std::fs::write(
             &path,
-            "#!/bin/sh\n(setsid /bin/sleep 4 >&- 2>/dev/null &)\nexit 0\n",
+            "#!/bin/sh\n(setsid sleep 4 >&- 2>/dev/null &)\nexit 0\n",
         )
         .expect("script writes");
         #[cfg(unix)]
@@ -328,7 +328,7 @@ fn closed_known_fds_do_not_hide_in_group_descendant() {
         let _ = std::fs::remove_file(&path);
         std::fs::write(
             &path,
-            "#!/bin/sh\n(/bin/sleep 30 17>&- >&- 2>/dev/null &)\nexit 0\n",
+            "#!/bin/sh\n(sleep 30 17>&- >&- 2>/dev/null &)\nexit 0\n",
         )
         .expect("script writes");
         #[cfg(unix)]
@@ -410,7 +410,7 @@ fn uncertain_observation_latches_and_never_certifies() {
     // Direct latch check: once uncertain_seen, no later clean
     // poll can talk the handle into proof — fail-closed per
     // handle, whatever the underlying pipes report.
-    let mut config = config_for("/bin/true", vec![]);
+    let mut config = config_for("true", vec![]);
     config.env = vec![];
     let mut process = match SupervisedProcess::spawn(&config) {
         LaunchOutcome::Launched(child) => child,
@@ -457,7 +457,7 @@ fn missing_containment_never_certifies() {
     // No containment read end (unsupported scope/platform):
     // the first poll latches uncertain and every later poll
     // refuses, even with exit, EOF, and an empty group.
-    let mut config = config_for("/bin/true", vec![]);
+    let mut config = config_for("true", vec![]);
     config.env = vec![];
     let mut process = match SupervisedProcess::spawn(&config) {
         LaunchOutcome::Launched(child) => child,
@@ -512,7 +512,7 @@ fn external_reap_latches_uncertain_and_never_certifies() {
     // pending — it latches, and even complete EOFs plus an
     // empty group never certify afterwards. Errors never
     // become positive evidence.
-    let mut config = config_for("/bin/true", vec![]);
+    let mut config = config_for("true", vec![]);
     config.env = vec![];
     let mut process = match SupervisedProcess::spawn(&config) {
         LaunchOutcome::Launched(child) => child,
@@ -572,7 +572,7 @@ fn certified_handle_short_circuits_signals_and_records() {
     // then on both signals short-circuit to AlreadyGone (no
     // syscall, so no reused PGID can be hit) and every attempt
     // is still recorded on the fence.
-    let mut config = config_for("/bin/true", vec![]);
+    let mut config = config_for("true", vec![]);
     config.env = vec![];
     let process = match SupervisedProcess::spawn(&config) {
         LaunchOutcome::Launched(child) => child,
@@ -615,7 +615,7 @@ fn externally_reaped_teardown_issues_no_signal_and_stays_failed() {
     // teardown must not issue any numeric group signal (the PGID
     // may already name a recycled group), records Uncertain, and
     // stays failed — fail closed, never a false proof.
-    let mut config = config_for("/bin/true", vec![]);
+    let mut config = config_for("true", vec![]);
     config.env = vec![];
     let process = match SupervisedProcess::spawn(&config) {
         LaunchOutcome::Launched(child) => child,
@@ -664,7 +664,7 @@ fn trait_route_parks_without_owner_reap() {
     // group by design. Only the owner's teardown (escalate, reap,
     // re-check) completes. Would-be trait drivers must go
     // through owner retire for replacement in this slice.
-    let mut config = config_for("/bin/true", vec![]);
+    let mut config = config_for("true", vec![]);
     config.env = vec![];
     let process = match SupervisedProcess::spawn(&config) {
         LaunchOutcome::Launched(child) => child,

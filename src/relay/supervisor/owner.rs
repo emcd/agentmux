@@ -640,11 +640,11 @@ mod tests {
         args: Vec<String>,
     ) -> AdapterSupervisorConfig {
         let mut config = AdapterSupervisorConfig::minimal(
-            "/bin/true",
+            "true",
             "alpha",
             AdapterProfile::Generic,
         );
-        if executable != "/bin/true" {
+        if executable != "true" {
             config.executable = executable.to_string();
         }
         config.args = args;
@@ -654,7 +654,7 @@ mod tests {
 
     #[test]
     fn invalid_config_never_spawns() {
-        let mut config = config_for("/bin/true", vec![]);
+        let mut config = config_for("true", vec![]);
         config.executable.clear();
         let supervisor =
             Supervisor::new(config).expect_err("invalid config refuses");
@@ -663,8 +663,13 @@ mod tests {
 
     #[test]
     fn duplicate_launch_refuses_while_live() {
+        // The executable here is never spawned: the slot is
+        // pre-occupied below, so launch is refused at the
+        // reservation step before any process exists. ("sleep"
+        // resolves via PATH like the script fixtures; it is never
+        // executed in this test.)
         let supervisor =
-            Supervisor::new(config_for("/bin/sleep", vec!["30".to_string()]))
+            Supervisor::new(config_for("sleep", vec!["30".to_string()]))
                 .expect("config validates");
         // Sleep ignores nothing: it dies on the supervisor flags,
         // so bind fails — but the live slot is only taken on
@@ -686,7 +691,7 @@ mod tests {
 
     #[test]
     fn negative_verdict_denies_replacement() {
-        let config = config_for("/bin/true", vec![]);
+        let config = config_for("true", vec![]);
         let supervisor = Supervisor::new(config).expect("config validates");
         // A proof the owner never issued: unforgeable by
         // construction, but the verdict gate must still deny it.
@@ -710,7 +715,7 @@ mod tests {
 
     #[test]
     fn stale_proof_denies_replacement() {
-        let config = config_for("/bin/true", vec![]);
+        let config = config_for("true", vec![]);
         let supervisor = Supervisor::new(config).expect("config validates");
         {
             let state = supervisor.state.lock().expect("supervisor poisoned");
@@ -735,7 +740,7 @@ mod tests {
         // A retired slot whose replacement cannot spawn holds no
         // child: known absence, so the same proof retries clean
         // instead of wedging behind a phantom reservation.
-        let mut config = config_for("/bin/true", vec![]);
+        let mut config = config_for("true", vec![]);
         config.executable = "/nonexistent/agentmux-adapter-probe".to_string();
         let supervisor = Supervisor::new(config).expect("config validates");
         {
@@ -776,7 +781,7 @@ mod tests {
 
     #[test]
     fn staged_resume_source_starts_empty() {
-        let supervisor = Supervisor::new(config_for("/bin/true", vec![]))
+        let supervisor = Supervisor::new(config_for("true", vec![]))
             .expect("config validates");
         let (snapshot, source) = supervisor.stage_resume();
         assert!(snapshot.is_empty());
@@ -788,7 +793,7 @@ mod tests {
         // One explicit source staged once: the handshake image and
         // the atomic publication import the SAME namespace — the
         // process predecessor never substitutes for it.
-        let supervisor = Supervisor::new(config_for("/bin/true", vec![]))
+        let supervisor = Supervisor::new(config_for("true", vec![]))
             .expect("config validates");
         let instance = supervisor.instance.as_str().to_string();
         {

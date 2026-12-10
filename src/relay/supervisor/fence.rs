@@ -165,7 +165,7 @@ mod tests {
 
     fn spawn_true() -> SupervisedProcess {
         let config = AdapterSupervisorConfig::minimal(
-            "/bin/true",
+            "true",
             "alpha",
             AdapterProfile::Generic,
         );
