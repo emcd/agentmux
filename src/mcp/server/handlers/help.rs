@@ -3,7 +3,7 @@
 use rmcp::{
     ErrorData as McpError,
     handler::server::wrapper::Parameters,
-    model::{CallToolResult, Content},
+    model::{CallToolResult, ContentBlock},
     tool, tool_router,
 };
 
@@ -23,9 +23,8 @@ impl McpServer {
         Parameters(params): Parameters<HelpParams>,
     ) -> Result<CallToolResult, McpError> {
         validate_help_request(&params)?;
-        Ok(CallToolResult::success(vec![Content::json(help_tool(
-            params,
-            self.association_status(),
-        )?)?]))
+        Ok(CallToolResult::success(vec![ContentBlock::json(
+            help_tool(params, self.association_status())?,
+        )?]))
     }
 }

@@ -1,5 +1,6 @@
 mod choices;
 mod credential_admin;
+mod discover;
 mod help;
 pub(crate) mod helpers;
 mod link;

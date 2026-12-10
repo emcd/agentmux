@@ -361,6 +361,15 @@ pub(crate) struct McpHarness {
 
 impl McpHarness {
     pub(crate) async fn spawn(runtime: &TestRuntime) -> Self {
+        let mut harness = Self::spawn_raw(runtime).await;
+        harness.initialize().await;
+        harness
+    }
+
+    /// Spawns the server process without performing the `initialize`
+    /// handshake: the shape a SEP-2575 stateless-discovery client
+    /// presents when it probes `server/discover` first.
+    pub(crate) async fn spawn_raw(runtime: &TestRuntime) -> Self {
         let mut command = Command::new(env!("CARGO_BIN_EXE_agentmux"));
         command
             .arg("host")
@@ -381,14 +390,12 @@ impl McpHarness {
         let mut child = command.spawn().expect("spawn agentmux host mcp");
         let stdin = child.stdin.take().expect("take mcp stdin");
         let stdout = child.stdout.take().expect("take mcp stdout");
-        let mut harness = Self {
+        Self {
             child,
             stdin,
             stdout: tokio::io::BufReader::new(stdout),
             instructions: String::new(),
-        };
-        harness.initialize().await;
-        harness
+        }
     }
 
     /// Spawns a fully associated MCP server carrying a retained startup fault.
@@ -473,7 +480,7 @@ impl McpHarness {
         harness
     }
 
-    async fn initialize(&mut self) {
+    pub(crate) async fn initialize(&mut self) {
         let initialize = rmcp::model::InitializeRequest::new(
             rmcp::model::InitializeRequestParams::new(
                 rmcp::model::ClientCapabilities::default(),
@@ -515,6 +522,59 @@ impl McpHarness {
         let request = rmcp::model::ListToolsRequest::with_param(
             rmcp::model::PaginatedRequestParams::default(),
         );
+        self.send(rmcp::model::ClientJsonRpcMessage::request(
+            request.into(),
+            rmcp::model::RequestId::Number(id),
+        ))
+        .await;
+        self.read_response(id).await
+    }
+
+    /// SEP-2575 client context shared by the probes: the server
+    /// requires these `_meta` keys on every request. The version is
+    /// per-call so the 2026-07-28 stateless route and the legacy
+    /// transition path are pinned independently.
+    fn client_meta(
+        version: rmcp::model::ProtocolVersion,
+    ) -> rmcp::model::RequestMetaObject {
+        rmcp::model::RequestMetaObject::with_client_context(
+            version,
+            rmcp::model::Implementation::new(
+                "agentmux-contract-tests",
+                "0.0.0",
+            ),
+            rmcp::model::ClientCapabilities::default(),
+        )
+    }
+
+    pub(crate) async fn discover(
+        &mut self,
+        id: i64,
+        version: rmcp::model::ProtocolVersion,
+    ) -> Value {
+        let mut request = rmcp::model::DiscoverRequest::new(
+            rmcp::model::DiscoverRequestParams::default(),
+        );
+        // SEP-2575 per-request client context: the server rejects a
+        // discover probe whose `_meta` lacks the required keys.
+        request.extensions.insert(Self::client_meta(version));
+        self.send(rmcp::model::ClientJsonRpcMessage::request(
+            request.into(),
+            rmcp::model::RequestId::Number(id),
+        ))
+        .await;
+        self.read_response(id).await
+    }
+
+    pub(crate) async fn list_tools_with_context(
+        &mut self,
+        id: i64,
+        version: rmcp::model::ProtocolVersion,
+    ) -> Value {
+        let mut request = rmcp::model::ListToolsRequest::with_param(
+            rmcp::model::PaginatedRequestParams::default(),
+        );
+        request.extensions.insert(Self::client_meta(version));
         self.send(rmcp::model::ClientJsonRpcMessage::request(
             request.into(),
             rmcp::model::RequestId::Number(id),

@@ -4,7 +4,7 @@
 use rmcp::{
     ErrorData as McpError,
     handler::server::wrapper::Parameters,
-    model::{CallToolResult, Content},
+    model::{CallToolResult, ContentBlock},
     tool, tool_router,
 };
 use serde_json::{Value, json};
@@ -164,7 +164,9 @@ impl McpServer {
                         "snapshot_count": snapshot_count,
                     }),
                 );
-                Ok(CallToolResult::success(vec![Content::json(response)?]))
+                Ok(CallToolResult::success(vec![ContentBlock::json(
+                    response,
+                )?]))
             },
             Ok(other) => {
                 Err(self.map_nonsuccess_relay_response("mcp.tool.look", other))
