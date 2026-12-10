@@ -11,6 +11,45 @@ fn config() -> AdapterSupervisorConfig {
     )
 }
 
+/// A `sleep 30` script file, never a direct `sh`/`sleep`
+/// invocation: the supervisor appends `--target/--profile/
+/// --executable` argv that a directly-invoked shell parses as
+/// *its own options* and rejects (`Illegal option`), and that GNU
+/// sleep rejects as an invalid interval — so a direct spawn dies
+/// instantly and every aliveness assertion races shell exit (won
+/// under no load, lost under parallel review runs). Through a
+/// script file the injected flags land as harmless positional
+/// parameters instead, on any `/bin/sh`. Unique per call so
+/// parallel tests never share a path. The script `exec`s its
+/// sleeper so the long-lived child *is* the directly spawned
+/// (and reaped) pid — no intermediate shell lingers in the
+/// process group to muddy group-cessation accounting.
+#[cfg(unix)]
+fn sleeper_script(case: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+    static COUNTER: std::sync::atomic::AtomicU64 =
+        std::sync::atomic::AtomicU64::new(0);
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let path = dir.path().join(format!(
+        "supervisor-sleeper-{}-{}-{}.sh",
+        std::process::id(),
+        COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        case
+    ));
+    std::fs::write(&path, "#!/bin/sh\nexec sleep 30\n")
+        .expect("script writes");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut permissions = std::fs::metadata(&path)
+            .expect("script exists")
+            .permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&path, permissions)
+            .expect("script executable");
+    }
+    (dir, path)
+}
+
 #[test]
 fn invalid_config_refuses_before_spawn() {
     let _serial = super::super::GROUP_TEST_SERIALIZER
@@ -75,18 +114,16 @@ fn terminate_is_latched() {
     let _serial = super::super::GROUP_TEST_SERIALIZER
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    // NOTE: never spawn /bin/sleep directly here: the
-    // supervisor appends --target/--profile/--executable argv
-    // that GNU sleep rejects, so it exits instantly and the
-    // test would prove nothing. `sh -c` absorbs the injected
-    // argv as positional parameters instead.
+    // Script file, never a direct shell/sleep spawn (see
+    // `sleeper_script`): the supervisor's injected argv would
+    // otherwise be parsed as the child's own options.
+    let (_dir, script) = sleeper_script("latched");
     let mut sleepy = config();
-    sleepy.executable = "/bin/sh".to_string();
-    sleepy.args = vec!["-c".to_string(), "sleep 30".to_string()];
-    let LaunchOutcome::Launched(mut child) = SupervisedProcess::spawn(&sleepy)
-    else {
-        return;
-    };
+    sleepy.executable = script.to_string_lossy().into_owned();
+    // Fail loudly (not silently skip) if the fixture cannot
+    // start: a noexec temp mount or a broken supervisor spawn
+    // must not let the custody assertions pass vacuously.
+    let mut child = SupervisedProcess::spawn(&sleepy).expect_launched();
     assert_eq!(child.has_exited(), Some(false), "fresh sleep is alive");
     assert_eq!(child.terminate(), SignalOutcome::Signaled);
     assert_eq!(child.terminate(), SignalOutcome::Signaled);
@@ -106,15 +143,11 @@ fn revoked_handle_never_signals_a_live_group() {
     let _serial = super::super::GROUP_TEST_SERIALIZER
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    // Same argv note as above: sh -c absorbs the supervisor's
-    // injected flags; raw /bin/sleep would reject them and die.
+    // Same script-file rule as above: no direct shell spawn.
+    let (_dir, script) = sleeper_script("revoked");
     let mut sleepy = config();
-    sleepy.executable = "/bin/sh".to_string();
-    sleepy.args = vec!["-c".to_string(), "sleep 30".to_string()];
-    let LaunchOutcome::Launched(mut child) = SupervisedProcess::spawn(&sleepy)
-    else {
-        return;
-    };
+    sleepy.executable = script.to_string_lossy().into_owned();
+    let mut child = SupervisedProcess::spawn(&sleepy).expect_launched();
     let pid = child.id();
     assert_eq!(child.has_exited(), Some(false), "fresh sleep is alive");
     child.revoke_signaling();
@@ -158,13 +191,10 @@ fn signal_probe_records_custodied_escalation_order() {
     let _serial = super::super::GROUP_TEST_SERIALIZER
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (_dir, script) = sleeper_script("probe-order");
     let mut sleepy = config();
-    sleepy.executable = "/bin/sh".to_string();
-    sleepy.args = vec!["-c".to_string(), "sleep 30".to_string()];
-    let LaunchOutcome::Launched(mut child) = SupervisedProcess::spawn(&sleepy)
-    else {
-        return;
-    };
+    sleepy.executable = script.to_string_lossy().into_owned();
+    let mut child = SupervisedProcess::spawn(&sleepy).expect_launched();
     let pid = child.id();
     child.set_signal_probe(Some(Mutex::new(Vec::new())));
     assert_eq!(child.has_exited(), Some(false), "fresh sleep is alive");
@@ -200,20 +230,19 @@ fn signal_probe_records_custodied_escalation_order() {
 /// Custody lost suppresses every numeric signal: after an
 /// external reap the probe records nothing (no killpg is even
 /// attempted against the possibly-recycled number) and both
-/// calls fail closed as uncertain.
+/// calls fail closed as uncertain. Uses /bin/true rather than
+/// the sleeper script: the child only needs to exit so the
+/// blocking reap returns at once — no 30s wait, no aliveness
+/// window for the reaper to race.
 #[cfg(unix)]
 #[test]
 fn uncertain_custody_suppresses_all_numeric_signals() {
     let _serial = super::super::GROUP_TEST_SERIALIZER
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let mut sleepy = config();
-    sleepy.executable = "/bin/sh".to_string();
-    sleepy.args = vec!["-c".to_string(), "sleep 30".to_string()];
-    let LaunchOutcome::Launched(mut child) = SupervisedProcess::spawn(&sleepy)
-    else {
-        return;
-    };
+    let mut true_config = config();
+    true_config.executable = "/bin/true".to_string();
+    let mut child = SupervisedProcess::spawn(&true_config).expect_launched();
     let pid = child.id();
     child.set_signal_probe(Some(Mutex::new(Vec::new())));
     // External reap destroys PID custody — the reaper error the
