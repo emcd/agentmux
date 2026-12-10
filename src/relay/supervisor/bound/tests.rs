@@ -316,10 +316,10 @@ fn setsid_escaped_descendant_still_blocks_cessation() {
         }
         pid.expect("holder signalled post-setsid escape")
     };
-    // Exit, stdout EOF, and an empty group all hold — the
-    // escaped grandchild left the group — yet cessation must
-    // stay refused while it holds the containment fd. The group
-    // conjunct is overdetermined here by design: the retained
+    // Exit and stdout EOF hold while the retained zombie keeps
+    // the group occupied — yet cessation must stay refused
+    // while the escaped grandchild holds the containment fd.
+    // The group conjunct is overdetermined here by design: the retained
     // zombie leader keeps it false until the owner reaps, so
     // this first refusal is not yet a containment discriminator.
     // The containment probe is the proof of FD ownership (a live
@@ -343,7 +343,7 @@ fn setsid_escaped_descendant_still_blocks_cessation() {
     );
     assert!(
         !observe_cessation(&mut inner),
-        "escaped holder blocks cessation despite empty group"
+        "escaped holder blocks cessation despite drained pipes"
     );
     inner.process.terminate();
     // Collect our zombie with a successful owner reap: the
