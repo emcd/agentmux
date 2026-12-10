@@ -7,14 +7,20 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-10
+
 ### Added
 
-- **Isolated executable agent-adapter processes:** adapters run as
-  supervised executables over a frozen, versioned wire contract —
+- **Isolated executable agent-adapter processes:** the supervisor runs
+  adapter executables over a frozen, versioned wire contract —
   spawn/supervision lifecycle, handshake and capabilities negotiation,
   delivery acknowledgments, out-of-band fencing, and typed launch/wire
-  failures. A deterministic reference adapter (`agentmux_adapter`) with
-  scripted fixtures and a conformance suite ships alongside.
+  failures. Ships with the wire's first implementation: the
+  deterministic reference adapter (`agentmux-adapter`) with scripted
+  fixtures and a conformance suite. Per-transport adapter executables
+  (`agentmux-adapter-acp`, `agentmux-adapter-pty`, and
+  `agentmux-adapter-tmux`) run as supervised standalone processes over
+  the same wire.
 - **Embeddable runtime public dispatch surface:** public relay handlers
   for `send`, `look`, `raww`, and `list` with verified principal context
   and fused multi-target semantics, over a sealed runtime-owned dispatch
@@ -400,7 +406,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `raww` / `send` / `tui`), MCP bridge, tmux / ACP transports, and
   multi-worktree association.
 
-[Unreleased]: https://github.com/emcd/agentmux/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/emcd/agentmux/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/emcd/agentmux/compare/v0.10.5...v0.11.0
 [0.10.0]: https://github.com/emcd/agentmux/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/emcd/agentmux/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/emcd/agentmux/compare/v0.7.0...v0.8.0
