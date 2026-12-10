@@ -515,10 +515,13 @@ impl SupervisedProcess {
     /// Live PID-custody re-validation: `Some` (running or exited)
     /// when the reaper cleanly reports, `None` once a reaper
     /// error is seen or observed. Between this check and the
-    /// group's signal there is no race to close: our child is
-    /// unreaped here, and an unreaped child pins its PID — the
-    /// number cannot be recycled under us. The check exists only
-    /// to catch the already-reaped case (an external waiter freed
+    /// group's signal there is no race to close under the
+    /// owner module's exclusive-waiter premise — our child stays
+    /// unreaped because only the owner reaps it, so an unreaped
+    /// child pins its PID and the number cannot be recycled
+    /// under us; a foreign waiter that reaps first surfaces as
+    /// `None` and refuses instead. The check exists only to
+    /// catch the already-reaped case (an external waiter freed
     /// the number), where signaling could hit a recycled group.
     /// This is the sole observation on the signal path: its
     /// result both authorizes the syscall and (via `None`)
