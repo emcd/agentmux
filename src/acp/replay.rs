@@ -25,8 +25,8 @@ use std::collections::HashMap;
 
 use serde_json::{Value, json};
 
+use crate::protocol::ToolCallStatus;
 use crate::runtime::inscriptions::emit_inscription;
-use crate::transports::ToolCallStatus;
 
 use super::{PendingToolCall, ReplayEntry, UserSource};
 

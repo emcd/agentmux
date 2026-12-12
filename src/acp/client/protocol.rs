@@ -19,10 +19,11 @@ use std::{
 
 use serde_json::{Value, json};
 
+use crate::acp::PROTOCOL_VERSION;
 use crate::acp::permissions::PermissionHandler;
 use crate::acp::replay::append_replay_entries;
 use crate::acp::text::append_text_lines;
-use crate::acp::{PROTOCOL_VERSION, ReplayEntry, UserSource};
+use crate::protocol::replay::{ReplayEntry, UserSource};
 
 use super::reader::spawn_reader_thread;
 use super::types::{
