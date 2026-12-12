@@ -1,7 +1,12 @@
 # Adapter conformance transcripts
 
 Contract-derived supervisor-side frame scripts, replayed through the
-harness double (`super::replay`) against the reference adapter binary.
+harness double (`super::replay`) against one adapter per suite. The
+gate runs a binary x suite matrix (`ADAPTER_SUITES` in the suite
+root): the reference suite replays every transcript here, and each
+live adapter gets its own fixture directory when its binary lands
+(choice-shaped transcripts stay reference-only that way, with no
+heuristic to maintain).
 Each file names its requirement plus capability file; `limit` carries
 the Tier-2 payload-richness wording where it applies, else null.
 

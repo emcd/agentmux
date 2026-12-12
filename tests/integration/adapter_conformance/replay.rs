@@ -35,6 +35,10 @@ pub(crate) struct Transcript {
     pub(crate) capability: String,
     pub(crate) limit: Option<String>,
     pub(crate) description: String,
+    /// Agents-owned TOML script driving the reference adapter. Live
+    /// adapters are seeded through spawn args instead and leave this
+    /// empty; the lint below enforces one seeding per shape.
+    #[serde(default)]
     pub(crate) adapter_script: String,
     pub(crate) spawn: SpawnHint,
     pub(crate) bind: Bind,
@@ -436,139 +440,166 @@ mod tests {
 
     #[test]
     fn transcript_fixtures_cite_contract_requirements() {
-        let directory = Path::new("tests/fixtures/adapter/transcripts");
-        let transcripts =
-            load_transcripts(directory).expect("load transcripts");
-        assert!(!transcripts.is_empty(), "no transcript fixtures to check");
+        use super::super::{ADAPTER_SUITES, suite_transcript_dirs};
         let requirements = contract_requirements();
         let capabilities = contract_capabilities();
-        for (name, transcript) in &transcripts {
+        let mut checked = 0;
+        for dir in suite_transcript_dirs(ADAPTER_SUITES) {
+            let directory = Path::new(dir);
+            let transcripts =
+                load_transcripts(directory).expect("load transcripts");
             assert!(
-                requirements
-                    .iter()
-                    .any(|title| title == &transcript.requirement),
-                "{name}: requirement {:?} is not a frozen-contract requirement",
-                transcript.requirement,
+                !transcripts.is_empty(),
+                "suite {dir} has no transcript fixtures to check",
             );
-            assert!(
-                capabilities
-                    .iter()
-                    .any(|stem| stem == &transcript.capability),
-                "{name}: capability {:?} is not a frozen-contract spec",
-                transcript.capability,
-            );
-            if let Some(limit) = &transcript.limit {
+            checked += transcripts.len();
+            for (name, transcript) in &transcripts {
                 assert!(
-                    !limit.trim().is_empty() && !limit.contains('\n'),
-                    "{name}: limit must be non-empty single-line text",
+                    requirements
+                        .iter()
+                        .any(|title| title == &transcript.requirement),
+                    "{name}: requirement {:?} is not a frozen-contract requirement",
+                    transcript.requirement,
                 );
-            }
-            assert!(
-                !transcript.description.trim().is_empty(),
-                "{name}: missing description",
-            );
-            assert!(
-                transcript.adapter_script.ends_with(".toml"),
-                "{name}: adapter script must name a TOML fixture",
-            );
-            assert!(!transcript.frames.is_empty(), "{name}: no frames");
-            let mut captured: Vec<&str> = Vec::new();
-            if let Some(raw) = &transcript.bind.hello_result_raw {
-                for token in raw.split(['"', ' ', ':', ',', '{', '}']) {
-                    if let Some(rest) = token.strip_prefix('$') {
-                        assert_eq!(
-                            rest, "hello_id",
-                            "{name}: raw hello may only reference $hello_id",
-                        );
+                assert!(
+                    capabilities
+                        .iter()
+                        .any(|stem| stem == &transcript.capability),
+                    "{name}: capability {:?} is not a frozen-contract spec",
+                    transcript.capability,
+                );
+                if let Some(limit) = &transcript.limit {
+                    assert!(
+                        !limit.trim().is_empty() && !limit.contains('\n'),
+                        "{name}: limit must be non-empty single-line text",
+                    );
+                }
+                assert!(
+                    !transcript.description.trim().is_empty(),
+                    "{name}: missing description",
+                );
+                if transcript
+                    .spawn
+                    .args
+                    .iter()
+                    .any(|argument| argument == "--script")
+                {
+                    assert!(
+                        transcript.adapter_script.ends_with(".toml"),
+                        "{name}: scripted spawn must name a TOML fixture",
+                    );
+                } else {
+                    assert!(
+                        transcript.adapter_script.is_empty(),
+                        "{name}: live-shaped fixture names no TOML script; seeding rides spawn args",
+                    );
+                }
+                assert!(!transcript.frames.is_empty(), "{name}: no frames");
+                let mut captured: Vec<&str> = Vec::new();
+                if let Some(raw) = &transcript.bind.hello_result_raw {
+                    for token in raw.split(['"', ' ', ':', ',', '{', '}']) {
+                        if let Some(rest) = token.strip_prefix('$') {
+                            assert_eq!(
+                                rest, "hello_id",
+                                "{name}: raw hello may only reference $hello_id",
+                            );
+                        }
+                    }
+                }
+                for step in &transcript.frames {
+                    match step {
+                        Step::Send { send, expand_b64 } => {
+                            if let Some(method) =
+                                send.get("method").and_then(Value::as_str)
+                            {
+                                assert!(
+                                    SUPERVISOR_METHODS.contains(&method),
+                                    "{name}: supervisor never originates {method}",
+                                );
+                                if method == "relay.look" {
+                                    assert!(
+                                        send["params"]["prime_timeout_ms"]
+                                            .is_number(),
+                                        "{name}: look without prime_timeout_ms is a structural refusal, not a poll",
+                                    );
+                                    if let Some(lines) =
+                                        send["params"].get("lines")
+                                    {
+                                        assert!(
+                                            lines.as_u64().is_some_and(
+                                                |value| {
+                                                    u32::try_from(value)
+                                                        .is_ok()
+                                                }
+                                            ),
+                                            "{name}: look lines must lie within u32 or the adapter refuses the frame",
+                                        );
+                                    }
+                                    if let Some(offset) =
+                                        send["params"].get("offset")
+                                    {
+                                        assert!(
+                                            offset.as_u64().is_some(),
+                                            "{name}: look offset must be a u64 or the adapter refuses the frame",
+                                        );
+                                    }
+                                }
+                            }
+                            if let Some(error) = send.get("error") {
+                                assert!(
+                                    error["code"].is_number(),
+                                    "{name}: error shape needs a numeric code",
+                                );
+                            }
+                            if let Some(expand) = expand_b64 {
+                                assert!(
+                                    expand.bytes >= 4,
+                                    "{name}: expand filler rounds to empty",
+                                );
+                            }
+                            check_placeholders(name, send, &captured);
+                        },
+                        Step::SendRaw { send_raw } => {
+                            assert!(
+                                !send_raw.trim().is_empty(),
+                                "{name}: empty raw line",
+                            );
+                        },
+                        Step::Expect {
+                            expect: _,
+                            capture_id_as,
+                            capture_correlation_as,
+                        } => {
+                            if let Some(id) = capture_id_as {
+                                captured.push(id);
+                            }
+                            if let Some(correlation) = capture_correlation_as {
+                                captured.push(correlation);
+                            }
+                        },
+                        Step::ExpectQuiet { expect_quiet_ms } => {
+                            assert!(
+                                *expect_quiet_ms > 0,
+                                "{name}: quiet wait must be positive",
+                            );
+                        },
+                        Step::ExpectEof { expect_eof } => {
+                            assert!(
+                                *expect_eof,
+                                "{name}: eof expectation denied"
+                            );
+                        },
+                        Step::CloseInput { close_input } => {
+                            assert!(
+                                *close_input,
+                                "{name}: close-input step denied"
+                            );
+                        },
                     }
                 }
             }
-            for step in &transcript.frames {
-                match step {
-                    Step::Send { send, expand_b64 } => {
-                        if let Some(method) =
-                            send.get("method").and_then(Value::as_str)
-                        {
-                            assert!(
-                                SUPERVISOR_METHODS.contains(&method),
-                                "{name}: supervisor never originates {method}",
-                            );
-                            if method == "relay.look" {
-                                assert!(
-                                    send["params"]["prime_timeout_ms"]
-                                        .is_number(),
-                                    "{name}: look without prime_timeout_ms is a structural refusal, not a poll",
-                                );
-                                if let Some(lines) =
-                                    send["params"].get("lines")
-                                {
-                                    assert!(
-                                        lines.as_u64().is_some_and(|value| {
-                                            u32::try_from(value).is_ok()
-                                        }),
-                                        "{name}: look lines must lie within u32 or the adapter refuses the frame",
-                                    );
-                                }
-                                if let Some(offset) =
-                                    send["params"].get("offset")
-                                {
-                                    assert!(
-                                        offset.as_u64().is_some(),
-                                        "{name}: look offset must be a u64 or the adapter refuses the frame",
-                                    );
-                                }
-                            }
-                        }
-                        if let Some(error) = send.get("error") {
-                            assert!(
-                                error["code"].is_number(),
-                                "{name}: error shape needs a numeric code",
-                            );
-                        }
-                        if let Some(expand) = expand_b64 {
-                            assert!(
-                                expand.bytes >= 4,
-                                "{name}: expand filler rounds to empty",
-                            );
-                        }
-                        check_placeholders(name, send, &captured);
-                    },
-                    Step::SendRaw { send_raw } => {
-                        assert!(
-                            !send_raw.trim().is_empty(),
-                            "{name}: empty raw line",
-                        );
-                    },
-                    Step::Expect {
-                        expect: _,
-                        capture_id_as,
-                        capture_correlation_as,
-                    } => {
-                        if let Some(id) = capture_id_as {
-                            captured.push(id);
-                        }
-                        if let Some(correlation) = capture_correlation_as {
-                            captured.push(correlation);
-                        }
-                    },
-                    Step::ExpectQuiet { expect_quiet_ms } => {
-                        assert!(
-                            *expect_quiet_ms > 0,
-                            "{name}: quiet wait must be positive",
-                        );
-                    },
-                    Step::ExpectEof { expect_eof } => {
-                        assert!(*expect_eof, "{name}: eof expectation denied");
-                    },
-                    Step::CloseInput { close_input } => {
-                        assert!(
-                            *close_input,
-                            "{name}: close-input step denied"
-                        );
-                    },
-                }
-            }
         }
+        assert!(checked > 0, "no transcript fixtures checked across suites",);
     }
 
     /// Every `$name` in a sent frame resolves to an earlier capture.
@@ -718,19 +749,129 @@ mod tests {
         run_transcript("sh", &transcript).expect("stub replay succeeds");
     }
 
-    /// Gate for the real binary. Runs in the normal suite: the binary
-    /// target builds alongside the test, so its path is known at
-    /// compile time.
+    /// Gate for the adapter suites under test. Runs in the normal
+    /// suite. Each suite names its binary and its fixture directory;
+    /// per-suite directories keep choice-shaped transcripts on the
+    /// reference adapter without a heuristic.
     #[test]
-    fn replay_transcripts_against_reference_adapter() {
-        let binary = env!("CARGO_BIN_EXE_agentmux-adapter");
-        let directory = Path::new("tests/fixtures/adapter/transcripts");
+    fn replay_transcripts_against_adapter_suites() {
+        use super::super::ADAPTER_SUITES;
+        assert!(!ADAPTER_SUITES.is_empty(), "no adapter suites to run");
+        for suite in ADAPTER_SUITES {
+            let directory = Path::new(suite.transcripts);
+            let transcripts =
+                load_transcripts(directory).expect("load transcripts");
+            assert!(
+                !transcripts.is_empty(),
+                "suite {} has no transcripts to replay",
+                suite.name,
+            );
+            let mut ran = 0;
+            for (name, transcript) in &transcripts {
+                ran += 1;
+                run_transcript(suite.binary, transcript).unwrap_or_else(
+                    |detail| panic!("{}/{name}: {detail}", suite.name),
+                );
+            }
+            assert!(ran > 0, "suite {} ran no transcripts", suite.name);
+        }
+    }
+
+    /// The matrix split, pinned without a live binary: the reference
+    /// suite is the existing transcripts (choice-shaped included); a
+    /// live suite selects only live-shaped fixtures — no `--script`
+    /// spawn arg, no adapter-originated choice expectations. Live
+    /// fixtures carry the same citation fields, checked here against
+    /// the frozen contract lists.
+    #[test]
+    fn suite_selection_splits_reference_from_live() {
+        use super::super::{
+            ADAPTER_SUITES, AdapterSuite, suite_transcript_dirs,
+        };
+        // A test-only live suite descriptor exercises the same
+        // directory-selection path the gate and the lint share, with
+        // no live binary required: selection is data, execution is
+        // separate.
+        let live = AdapterSuite {
+            name: "live-sample",
+            binary: "sh",
+            transcripts: "tests/fixtures/adapter/transcripts-live-sample",
+        };
+        let suites = [ADAPTER_SUITES[0], live];
+        let dirs: Vec<&str> = suite_transcript_dirs(&suites).collect();
+        assert_eq!(
+            dirs,
+            [
+                "tests/fixtures/adapter/transcripts",
+                "tests/fixtures/adapter/transcripts-live-sample",
+            ],
+            "shared selection resolves each suite to its own fixtures",
+        );
         let transcripts =
-            load_transcripts(directory).expect("load transcripts");
-        assert!(!transcripts.is_empty(), "no transcripts to replay");
-        for (name, transcript) in &transcripts {
-            run_transcript(binary, transcript)
-                .unwrap_or_else(|detail| panic!("{name}: {detail}"));
+            load_transcripts(Path::new(dirs[0])).expect("load reference");
+        assert!(
+            !transcripts.is_empty(),
+            "reference suite keeps its transcripts",
+        );
+        assert!(
+            transcripts.iter().any(|(_, transcript)| {
+                transcript.frames.iter().any(|step| {
+                    matches!(
+                        step,
+                        Step::Expect { expect, .. }
+                        if expect
+                            .get("method")
+                            .and_then(Value::as_str)
+                            == Some("adapter.requestChoice")
+                    )
+                })
+            }),
+            "reference suite still covers choice-shaped transcripts",
+        );
+        let live_transcripts =
+            load_transcripts(Path::new(dirs[1])).expect("load live sample");
+        assert!(
+            !live_transcripts.is_empty(),
+            "live sample suite is not empty",
+        );
+        let requirements = contract_requirements();
+        let capabilities = contract_capabilities();
+        for (name, transcript) in &live_transcripts {
+            assert!(
+                !transcript
+                    .spawn
+                    .args
+                    .iter()
+                    .any(|argument| argument == "--script"),
+                "{name}: live-shaped fixture seeds through spawn args, not a TOML script",
+            );
+            assert!(
+                !transcript.frames.iter().any(|step| {
+                    matches!(
+                        step,
+                        Step::Expect { expect, .. }
+                        if expect
+                            .get("method")
+                            .and_then(Value::as_str)
+                            == Some("adapter.requestChoice")
+                    )
+                }),
+                "{name}: live-shaped fixture expects no adapter-originated choice",
+            );
+            assert!(
+                requirements
+                    .iter()
+                    .any(|title| title == &transcript.requirement),
+                "{name}: requirement {:?} is not a frozen-contract requirement",
+                transcript.requirement,
+            );
+            assert!(
+                capabilities
+                    .iter()
+                    .any(|stem| stem == &transcript.capability),
+                "{name}: capability {:?} is not a frozen-contract spec",
+                transcript.capability,
+            );
         }
     }
 }
