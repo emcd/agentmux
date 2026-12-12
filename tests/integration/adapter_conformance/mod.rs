@@ -3,7 +3,7 @@
 //!
 //! Layout: `harness` plays supervisor over the reference adapter's stdio
 //! pipe; `replay` runs contract-derived transcript fixtures from
-//! `tests/fixtures/adapter/transcripts/` through the harness and asserts
+//! per-adapter suite directories through the harness and asserts
 //! the adapter's frames; `round_trip` (gated on `experimental-public-send`,
 //! like the operations it invokes) promotes the submit and look drafts
 //! to executable cases with explicitly limited claims: receipt-to-
@@ -11,7 +11,11 @@
 //! normalized fresh full-window projection for look. The choice draft
 //! stays a draft until the canonical decide operation lands. The
 //! citation lint lives with the replay driver and runs with the fixtures.
-//! No MCP request/response shape appears in any case.
+//! No MCP request/response shape appears in any case. The gate runs a
+//! binary x suite matrix (`ADAPTER_SUITES`): the reference suite is
+//! the only entry until the per-transport binaries land, and each
+//! suite names its own fixture directory — no heuristic decides where
+//! a transcript runs.
 
 mod harness;
 mod replay;
@@ -52,6 +56,41 @@ pub(crate) const EQUIVALENCE_CASES: &[EquivalenceCase] = &[
 /// below pins that shape: submit and look promoted, choice held.
 pub(crate) const PROMOTED_CASES: &[&str] =
     &["submit-content equivalence", "look-poll equivalence"];
+
+/// One adapter program plus the transcript suite that gates it: the
+/// binary to spawn and the fixture directory to replay through it.
+/// Suites are explicit in this table — no heuristic decides where a
+/// fixture runs. The existing suite defaults to the reference
+/// adapter; each live lane gets its own suite directory when its
+/// binary lands.
+#[derive(Clone, Copy)]
+pub(crate) struct AdapterSuite {
+    pub(crate) name: &'static str,
+    pub(crate) binary: &'static str,
+    pub(crate) transcripts: &'static str,
+}
+
+/// Adapter suites the conformance gate runs. The reference suite is
+/// the only entry until the per-transport binaries land; adding a
+/// suite (binary plus fixture directory) extends the matrix without
+/// touching the driver. Binary paths resolve at compile time: each
+/// adapter ships as a bin target beside the test.
+pub(crate) const ADAPTER_SUITES: &[AdapterSuite] = &[AdapterSuite {
+    name: "reference",
+    binary: env!("CARGO_BIN_EXE_agentmux-adapter"),
+    transcripts: "tests/fixtures/adapter/transcripts",
+}];
+
+/// Fixture directories the suite loads, driven by the same matrix
+/// the replay gate runs: every registered suite's transcripts. The
+/// citation lint and the selection pin both load through this path,
+/// so registering a live suite automatically extends replay and
+/// lint together — no second selection to drift.
+pub(crate) fn suite_transcript_dirs<'a>(
+    suites: &'a [AdapterSuite],
+) -> impl Iterator<Item = &'a str> + 'a {
+    suites.iter().map(|suite| suite.transcripts)
+}
 
 /// Methods that must never appear as an operation counterpart: `help`
 /// (adapter-native, no operation) and supervision-only or liveness methods
