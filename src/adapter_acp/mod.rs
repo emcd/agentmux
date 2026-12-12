@@ -18,4 +18,12 @@
 //! in-process transport modules. Enforced by
 //! `scripts/lint-delivery-protocol-boundary.py`.
 
+pub mod agent;
+pub mod bootstrap;
 pub mod resolve;
+
+/// ACP agent protocol version offered at `initialize`.
+pub const AGENT_PROTOCOL_VERSION: u64 = 1;
+
+/// Client name reported to the agent child.
+pub const AGENT_CLIENT_NAME: &str = "agentmux-adapter-acp";

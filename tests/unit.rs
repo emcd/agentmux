@@ -4,7 +4,6 @@ mod acp_replay_coalescence;
 mod acp_replay_tool_call_lifecycle;
 #[path = "unit/acp_transport.rs"]
 mod acp_transport;
-<<<<<<< HEAD
 /// Serializes live-backend tests inside this test process: a
 /// backend teardown sweep kills unowned children of the process,
 /// which under intra-process test parallelism would otherwise be
@@ -15,10 +14,10 @@ pub static BACKEND_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 mod adapter_backend_pty;
 #[path = "unit/adapter_backend_tmux.rs"]
 mod adapter_backend_tmux;
-=======
+#[path = "unit/adapter_acp_agent.rs"]
+mod adapter_acp_agent;
 #[path = "unit/adapter_acp_resolve.rs"]
 mod adapter_acp_resolve;
->>>>>>> 39ad54dc (Add adapter_acp module with adapter-owned choice resolution)
 #[path = "unit/adapter_binding.rs"]
 mod adapter_binding;
 #[path = "unit/adapter_choice.rs"]
