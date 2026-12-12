@@ -127,11 +127,42 @@ fn write_frame(
     guard.flush()
 }
 
+/// How a dispatched turn settled, observed after the framed write.
+/// Target-health observability only: the member evidence was already
+/// recorded at the write.
+#[derive(Debug)]
+pub enum PromptCompletion {
+    Completed { stop_reason: String },
+    ProtocolError(String),
+    ConnectionClosed { reason: String },
+}
+
+/// Why a prompt never reached the agent.
+#[derive(Debug)]
+pub enum PromptSendError {
+    /// A turn is already in flight; single-flight, never queued.
+    Busy,
+    /// Serialization failed; provably nothing was written.
+    Serialize(String),
+    /// The framed write failed; no proof either way.
+    Transport(String),
+}
+
+/// A dispatched turn awaiting its completion: the request id naming
+/// the turn, and the channel its completion arrives on. The waiter
+/// polls in slices so fence and cancel traffic keep flowing; the
+/// channel never blocks the run loop.
+pub struct PromptTicket {
+    pub request_id: u64,
+    pub completion: mpsc::Receiver<PromptCompletion>,
+}
+
 /// The live agent child and its protocol pipe. The reader thread owns
 /// the child's stdout; `AgentPipe` owns stdin and the pending table.
 pub struct AgentPipe {
     stdin: Arc<Mutex<Box<dyn Write + Send>>>,
     pending: Arc<Mutex<HashMap<u64, mpsc::Sender<ResponseEnvelope>>>>,
+    prompt_slot: PromptSlot,
     reader_ceased: Arc<AtomicBool>,
     reader_handle: Option<thread::JoinHandle<()>>,
     shutdown_child: Arc<Mutex<Option<Child>>>,
@@ -143,6 +174,11 @@ enum ResponseEnvelope {
     Result(Value),
     Error(String),
 }
+
+/// The in-flight prompt: its wire id plus the channel its completion
+/// arrives on. Shared between the pipe (which registers it) and the
+/// reader (which routes the reply into it).
+type PromptSlot = Arc<Mutex<Option<(u64, mpsc::Sender<PromptCompletion>)>>>;
 
 impl AgentPipe {
     /// Spawns the agent child per `launch` and starts the reader.
@@ -190,11 +226,13 @@ impl AgentPipe {
         let stdin = Arc::new(Mutex::new(stdin));
         let pending: Arc<Mutex<HashMap<u64, mpsc::Sender<ResponseEnvelope>>>> =
             Arc::new(Mutex::new(HashMap::new()));
+        let prompt_slot: PromptSlot = Arc::new(Mutex::new(None));
         let (event_tx, event_rx) = mpsc::channel::<AgentEvent>();
         let reader_ceased = Arc::new(AtomicBool::new(false));
         let reader_handle = spawn_agent_reader(
             stdout,
             Arc::clone(&pending),
+            Arc::clone(&prompt_slot),
             event_tx,
             Arc::clone(&reader_ceased),
         );
@@ -202,6 +240,7 @@ impl AgentPipe {
             Self {
                 stdin,
                 pending,
+                prompt_slot,
                 reader_ceased,
                 reader_handle: Some(reader_handle),
                 shutdown_child: Arc::new(Mutex::new(child)),
@@ -278,6 +317,57 @@ impl AgentPipe {
         }
     }
 
+    /// Dispatches one `session/prompt` turn. The framed write is the
+    /// delivery boundary: `Ok` is returned immediately after the write
+    /// succeeds, with the completion arriving later on the ticket.
+    /// A turn already in flight refuses with [`PromptSendError::Busy`]
+    /// (single-flight, never queued); serialization failure is
+    /// provable no-effect; a write error proves nothing either way.
+    pub fn send_prompt(
+        &mut self,
+        session_id: &str,
+        prompt: &str,
+    ) -> Result<PromptTicket, PromptSendError> {
+        {
+            let slot = self.prompt_slot.lock().expect("prompt mutex");
+            if slot.is_some() {
+                return Err(PromptSendError::Busy);
+            }
+        }
+        let request_id = self.next_id;
+        self.next_id = self.next_id.saturating_add(1);
+        let (tx, rx) = mpsc::channel::<PromptCompletion>();
+        {
+            let mut slot = self.prompt_slot.lock().expect("prompt mutex");
+            *slot = Some((request_id, tx));
+        }
+        let message = serde_json::to_string(&json!({
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "method": "session/prompt",
+            "params": {
+                "sessionId": session_id,
+                "prompt": [{"type": "text", "text": prompt}],
+            },
+        }))
+        .map_err(|source| {
+            self.prompt_slot.lock().expect("prompt mutex").take();
+            PromptSendError::Serialize(format!(
+                "serialize ACP prompt failed: {source}"
+            ))
+        })?;
+        if let Err(source) = write_frame(&self.stdin, message.as_str()) {
+            self.prompt_slot.lock().expect("prompt mutex").take();
+            return Err(PromptSendError::Transport(format!(
+                "write ACP prompt failed: {source}"
+            )));
+        }
+        Ok(PromptTicket {
+            request_id,
+            completion: rx,
+        })
+    }
+
     /// Answers one agent-originated call (a permission request) with
     /// a result payload. Fire-and-forget: a dead pipe fails open here
     /// and the failure surfaces through reader cessation, never as a
@@ -331,9 +421,52 @@ impl Drop for AgentPipe {
     }
 }
 
+/// Routes a numeric-id reply to the in-flight prompt when the id
+/// matches, returning true. The completion is target-health
+/// observability: `Completed` carries the stop reason, an error
+/// payload carries the protocol failure, and a dropped slot (reader
+/// exit) surfaces as `ConnectionClosed` on the ticket channel.
+fn route_prompt_reply(
+    prompt_slot: &Mutex<Option<(u64, mpsc::Sender<PromptCompletion>)>>,
+    id: u64,
+    decoded: &Value,
+) -> bool {
+    let sender = {
+        let mut slot = prompt_slot.lock().expect("prompt mutex");
+        match slot.as_ref() {
+            Some((active, _)) if *active == id => {
+                slot.take().map(|(_, sender)| sender)
+            },
+            _ => None,
+        }
+    };
+    let Some(sender) = sender else {
+        return false;
+    };
+    let completion = if let Some(error) = decoded.get("error") {
+        PromptCompletion::ProtocolError(error.to_string())
+    } else {
+        let stop_reason = decoded
+            .get("result")
+            .and_then(|result| result.get("stopReason"))
+            .and_then(Value::as_str)
+            .map(ToString::to_string);
+        match stop_reason {
+            Some(stop_reason) => PromptCompletion::Completed { stop_reason },
+            None => PromptCompletion::ProtocolError(
+                "ACP session/prompt response missing result.stopReason"
+                    .to_string(),
+            ),
+        }
+    };
+    let _ = sender.send(completion);
+    true
+}
+
 fn spawn_agent_reader(
     reader: Box<dyn BufRead + Send>,
     pending: Arc<Mutex<HashMap<u64, mpsc::Sender<ResponseEnvelope>>>>,
+    prompt_slot: PromptSlot,
     events: mpsc::Sender<AgentEvent>,
     ceased: Arc<AtomicBool>,
 ) -> thread::JoinHandle<()> {
@@ -389,6 +522,9 @@ fn spawn_agent_reader(
                 continue;
             }
             if let Some(id) = decoded.get("id").and_then(Value::as_u64) {
+                if route_prompt_reply(&prompt_slot, id, &decoded) {
+                    continue;
+                }
                 let envelope = if let Some(error) = decoded.get("error") {
                     ResponseEnvelope::Error(error.to_string())
                 } else {
@@ -405,6 +541,9 @@ fn spawn_agent_reader(
             }
         }
         pending.lock().expect("pending mutex").clear();
+        // Dropping the prompt sender unblocks the ticket as
+        // `Disconnected`, which the waiter reads as `ConnectionClosed`.
+        prompt_slot.lock().expect("prompt mutex").take();
         ceased.store(true, Ordering::Relaxed);
         let _ = events.send(AgentEvent::Closed);
     })

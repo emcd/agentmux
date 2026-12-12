@@ -18,6 +18,8 @@ mod adapter_backend_tmux;
 mod adapter_acp_agent;
 #[path = "unit/adapter_acp_resolve.rs"]
 mod adapter_acp_resolve;
+#[path = "unit/adapter_acp_turn.rs"]
+mod adapter_acp_turn;
 #[path = "unit/adapter_binding.rs"]
 mod adapter_binding;
 #[path = "unit/adapter_choice.rs"]

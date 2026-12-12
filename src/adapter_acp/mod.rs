@@ -20,7 +20,9 @@
 
 pub mod agent;
 pub mod bootstrap;
+pub mod replay_buf;
 pub mod resolve;
+pub mod turn;
 
 /// ACP agent protocol version offered at `initialize`.
 pub const AGENT_PROTOCOL_VERSION: u64 = 1;
