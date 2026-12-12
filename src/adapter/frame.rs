@@ -26,6 +26,10 @@ use std::{
 
 use serde_json::{Value, json};
 
+/// Transport-loss source shared by the reader thread and
+/// any backend loss watcher (defined with the engine clocks).
+pub use super::lifecycle::TransportLoss;
+
 /// Pre-negotiation inbound frame ceiling: the bootstrap bound that
 /// applies to the hello exchange before negotiated limits exist.
 pub const BOOTSTRAP_MAX_FRAME_BYTES: usize = 64 * 1024;
@@ -254,6 +258,7 @@ pub(crate) struct ReaderShared {
     pub done: Arc<AtomicBool>,
     pub rx_queued: Arc<AtomicUsize>,
     pub rx_budget: Arc<AtomicUsize>,
+    pub loss: Arc<TransportLoss>,
 }
 
 /// Gated reader: exactly one frame is acquired before the binding
@@ -362,6 +367,7 @@ pub(crate) fn read_loop(
         done,
         rx_queued,
         rx_budget,
+        loss,
     } = &shared;
     let mut reader = reader;
     // Chunk reads bound transport acquisition exactly: only the frame
@@ -595,8 +601,18 @@ pub(crate) fn read_loop(
             }
         };
         let terminal = matches!(event, ReadEvent::Eof | ReadEvent::Unusable);
+        // No liveness mark here: raw frame completion proves
+        // nothing about a live peer. The engine marks admitted
+        // frames at its admission points; this reader only
+        // reports terminal loss (below), and even that races the
+        // rendezvous handoff — a saturated handoff can park this
+        // reader before it ever reads EOF, which is why the
+        // binaries also run a fd hangup observer.
         if let ReadEvent::Frame(bytes) = &event {
             rx_queued.fetch_add(bytes.len(), Ordering::AcqRel);
+        }
+        if terminal {
+            loss.mark_lost();
         }
         // Rendezvous handoff with shutdown release: park while the run
         // loop has not yet taken the previous frame.
@@ -636,7 +652,9 @@ mod reader_budget_tests {
     use std::time::Duration;
 
     use super::read_loop;
-    use super::{BOOTSTRAP_MAX_FRAME_BYTES, ReadEvent, ReaderShared};
+    use super::{
+        BOOTSTRAP_MAX_FRAME_BYTES, ReadEvent, ReaderShared, TransportLoss,
+    };
 
     /// Counts bytes the reader transport actually yields: acquisition
     /// beyond this count would mean retained-but-undispatched bytes
@@ -705,6 +723,7 @@ mod reader_budget_tests {
                         done,
                         rx_queued: pre_queued,
                         rx_budget: pre_budget,
+                        loss: Arc::new(TransportLoss::new()),
                     },
                 );
             }
@@ -764,6 +783,7 @@ mod reader_budget_tests {
                         done,
                         rx_queued: queued,
                         rx_budget: budget,
+                        loss: Arc::new(TransportLoss::new()),
                     },
                 );
             }
@@ -847,6 +867,7 @@ mod reader_budget_tests {
                         done: drain_done,
                         rx_queued: drain_queued,
                         rx_budget: drain_budget,
+                        loss: Arc::new(TransportLoss::new()),
                     },
                 );
             }

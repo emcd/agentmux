@@ -8,6 +8,10 @@
 
 use serde::Deserialize;
 
+use super::backend::{
+    ChoiceOptionSpec, ChoiceRequestSpec, EffectBoundary, LiveEntry,
+    SnapshotPoll, SubmitMember, SubmitTurn,
+};
 use super::submit::OutcomeLiteral;
 
 /// Scripted ack selection per turn.
@@ -249,5 +253,68 @@ impl Script {
     #[must_use]
     pub fn clock_advances(&self) -> &[u64] {
         &self.clock.advances_ms
+    }
+}
+
+impl EffectBoundary for Script {
+    fn submit(
+        &self,
+        correlation_id: &str,
+        _members: &[SubmitMember],
+    ) -> SubmitTurn {
+        let Some(turn) = self.turn_for(correlation_id) else {
+            return SubmitTurn {
+                ack: OutcomeLiteral::Submitted,
+                choice: None,
+            };
+        };
+        let choice = turn.choices.first().map(|choice| ChoiceRequestSpec {
+            title: choice.title.clone(),
+            species: choice.species.clone(),
+            details: choice.details.clone(),
+            deciders: choice.deciders.clone(),
+            options: choice
+                .options
+                .iter()
+                .map(|option| ChoiceOptionSpec {
+                    option_id: option.option_id.clone(),
+                    name: option.name.clone(),
+                    species: option.species.clone(),
+                })
+                .collect(),
+        });
+        SubmitTurn {
+            ack: turn.ack.as_outcome(),
+            choice,
+        }
+    }
+
+    fn poll_snapshot(
+        &self,
+        target: &str,
+        anchor_ms: u64,
+        now_ms: u64,
+    ) -> SnapshotPoll {
+        let Some(snapshot) = self.snapshot_for(target) else {
+            return SnapshotPoll::Unavailable {
+                reason: "no_snapshot_scripted",
+            };
+        };
+        if now_ms >= anchor_ms.saturating_add(snapshot.delay_ms) {
+            SnapshotPoll::Available(
+                snapshot
+                    .entries
+                    .iter()
+                    .map(|entry| LiveEntry {
+                        kind: entry.kind.clone(),
+                        seq: entry.seq,
+                        text: entry.text.clone(),
+                        truncated: entry.truncated,
+                    })
+                    .collect(),
+            )
+        } else {
+            SnapshotPoll::NotYet
+        }
     }
 }

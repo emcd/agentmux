@@ -9,7 +9,10 @@
 //! records, never stdout, so diagnostics cannot corrupt the frame stream.
 
 use std::cell::Cell;
-use std::sync::LazyLock;
+use std::sync::{
+    LazyLock,
+    atomic::{AtomicBool, AtomicU64, Ordering},
+};
 use std::time::Instant;
 
 use serde_json::{Value, json};
@@ -325,10 +328,131 @@ impl Adapter<'_> {
                 Some(EXIT_CLEAN)
             },
             "fence-hint" => {
-                self.terminalize_all("fence_hint");
+                // Non-exit terminalization: resolve the wire
+                // attempt from available evidence without joining
+                // the parked effect — the loop must keep answering
+                // control frames with stdin still open.
+                self.terminalize_for_fence();
                 None
             },
             _ => None,
         }
+    }
+}
+
+/// Transport-loss source shared by the engine and any backend
+/// loss watcher. Two independent producers feed it, neither of
+/// which waits for the dispatch loop: terminal EOF/unusable
+/// outcomes are marked here by whoever observes them (the reader
+/// thread on its terminal outcome, or a hangup observer watching
+/// the transport fd directly — the reader can be parked on a
+/// saturated handoff while the peer is already gone). The
+/// liveness clock, by contrast, is marked only at engine
+/// admission points (`observe_liveness`, the valid-reply arm,
+/// the binding hello result): raw frame completion by the reader
+/// proves nothing about a live peer, so it never refreshes this
+/// clock. That split is the point: relay loss (stdin EOF, hangup,
+/// or admitted-frame silence past the liveness bound) becomes
+/// visible to effect code even while a submit is parked in its
+/// write, instead of waiting for the dispatch loop to come back
+/// around.
+///
+/// Liveness applies only after binding: `stale` is false until
+/// the binding hello result is admitted ([`Self::mark_bound`]),
+/// mirroring the engine, whose `Liveness` starts at successful
+/// binding. Before that the bootstrap is bounded by the
+/// handshake timeout alone — one clock, not two racing ones.
+pub struct TransportLoss {
+    lost: AtomicBool,
+    bound: AtomicBool,
+    last_frame_ms: AtomicU64,
+}
+
+impl TransportLoss {
+    /// Creates a source whose liveness clock starts now.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            lost: AtomicBool::new(false),
+            bound: AtomicBool::new(false),
+            last_frame_ms: AtomicU64::new(SystemClock.now_ms()),
+        }
+    }
+
+    /// Records one admitted inbound frame (engine admission
+    /// points only — see the type documentation).
+    pub fn mark_frame(&self) {
+        self.last_frame_ms
+            .store(SystemClock.now_ms(), Ordering::Release);
+    }
+
+    /// Records successful binding (the hello result admission):
+    /// from here the admitted-frame liveness clock is armed, and
+    /// this frame is its first reading.
+    pub fn mark_bound(&self) {
+        self.mark_frame();
+        self.bound.store(true, Ordering::Release);
+    }
+
+    /// Records terminal transport loss (EOF or unusable stream).
+    pub fn mark_lost(&self) {
+        self.lost.store(true, Ordering::Release);
+    }
+
+    /// Whether terminal loss was observed.
+    #[must_use]
+    pub fn lost(&self) -> bool {
+        self.lost.load(Ordering::Acquire)
+    }
+
+    /// Milliseconds (engine clock) of the latest admitted frame.
+    #[must_use]
+    pub fn last_frame_ms(&self) -> u64 {
+        self.last_frame_ms.load(Ordering::Acquire)
+    }
+
+    /// Whether no admitted frame arrived within `timeout_ms` of
+    /// `now_ms` (the same liveness arithmetic the event loop
+    /// applies: expiry at `>=`, see `Liveness::is_expired`), and
+    /// binding has happened — pre-bind silence is the handshake
+    /// timeout's jurisdiction, never this clock's.
+    #[must_use]
+    pub fn stale(&self, now_ms: u64, timeout_ms: u64) -> bool {
+        self.bound.load(Ordering::Acquire)
+            && now_ms.saturating_sub(self.last_frame_ms()) >= timeout_ms
+    }
+}
+
+impl Default for TransportLoss {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(test)]
+mod loss_tests {
+    use super::TransportLoss;
+
+    #[test]
+    fn liveness_clock_is_inert_until_binding() {
+        // Pre-bind, even an already-expired window must not read
+        // stale: the bootstrap belongs to the handshake timeout.
+        // A zero timeout makes the post-bind reading exact
+        // without depending on the wall clock.
+        let loss = TransportLoss::new();
+        let now = loss.last_frame_ms();
+        assert!(
+            !loss.stale(now, 0),
+            "unbound source never stale-fires, even at timeout 0"
+        );
+        loss.mark_bound();
+        assert!(
+            loss.stale(loss.last_frame_ms(), 0),
+            "bound source stale-fires at the >= boundary"
+        );
+        assert!(
+            !loss.stale(loss.last_frame_ms(), 60_000),
+            "fresh bound frame is within any sane window"
+        );
     }
 }

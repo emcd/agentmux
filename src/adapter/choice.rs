@@ -157,7 +157,6 @@ use serde_json::Value;
 
 use super::Adapter;
 use super::binding::Direction;
-use super::submit::OutcomeLiteral;
 
 impl Adapter<'_> {
     /// Resolves one admitted choice reply. Only shape-valid replies
@@ -165,8 +164,8 @@ impl Adapter<'_> {
     /// call kept open before admission), so every branch below
     /// records a terminal for the pending turn: a valid Chosen or
     /// Cancelled outcome from a result, or a local Cancelled carrying
-    /// the admitted error's reason. The turn completes with its
-    /// scripted ack in all three cases.
+    /// the admitted error's reason. The turn completes with the ack
+    /// its submit fixed at raise time in all three cases.
     pub(crate) fn resolve_choice(&mut self, envelope: &Value, wire: u64) {
         let Some(mut pending) = self.pending_submit.take() else {
             self.record("orphan_choice_reply", "no pending submit");
@@ -229,10 +228,10 @@ impl Adapter<'_> {
             let _ = resolver.cancel(&reason);
         }
         self.choice_gate.release();
-        let turn = self.config.script.turn_for(&pending.correlation);
-        let ack = turn
-            .map(|turn| turn.ack.as_outcome())
-            .unwrap_or(OutcomeLiteral::Submitted);
+        // The turn completes with the ack its submit fixed at raise
+        // time — never re-derived, so the resolution cannot observe a
+        // different outcome than the turn opened with.
+        let ack = pending.ack;
         self.table.retire(Direction::Outbound, wire);
         let id = Value::String(pending.inbound_wire.to_string());
         self.complete_submit(

@@ -96,6 +96,15 @@ name = "agentmux-poc-acp"
 path = "src/bin/agentmux_acp.rs"
 
 [[bin]]
+name = "agentmux-adapter-tmux"
+path = "src/bin/agentmux_adapter_tmux.rs"
+
+[[bin]]
+name = "agentmux-adapter-pty"
+path = "src/bin/agentmux_adapter_pty.rs"
+required-features = ["pty"]
+
+[[bin]]
 name = "agentmux-poc-pty"
 path = "src/bin/agentmux_pty.rs"
 required-features = ["pty"]

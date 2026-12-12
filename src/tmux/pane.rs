@@ -50,6 +50,19 @@ impl TmuxInvocationOwner {
     fn is_terminating(&self) -> bool {
         self.terminating.load(Ordering::Acquire)
     }
+
+    /// The currently published invocation's pid, for sweep
+    /// exclusion: the owner reaps through `reap()` and clears the
+    /// slot in the same critical section, so a pid read here is
+    /// never reaped-behind-the-owner. `None` (outer) means the
+    /// slot could not be positively read (poisoned): callers must
+    /// treat ownership as unknown, never as empty.
+    pub(crate) fn invocation_pid(&self) -> Option<Option<u32>> {
+        match self.child.lock() {
+            Ok(held) => Some(held.as_ref().map(|child| child.id())),
+            Err(_) => None,
+        }
+    }
 }
 
 thread_local! {

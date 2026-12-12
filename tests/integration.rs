@@ -2,6 +2,14 @@
 mod acp;
 #[path = "integration/adapter_conformance/mod.rs"]
 mod adapter_conformance;
+#[path = "integration/adapter_live_pty.rs"]
+#[cfg(feature = "pty")]
+mod adapter_live_pty;
+#[path = "integration/adapter_live_pty_blocked.rs"]
+#[cfg(feature = "pty")]
+mod adapter_live_pty_blocked;
+#[path = "integration/adapter_live_tmux.rs"]
+mod adapter_live_tmux;
 #[path = "integration/adapter_pipes.rs"]
 mod adapter_pipes;
 #[path = "integration/adapter_pipes_handshake.rs"]

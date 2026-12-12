@@ -83,20 +83,32 @@ Conformance replays supervisor-side transcripts from
 `tests/integration/adapter_conformance/` and asserts the adapter's
 frames.
 
-## Executable boundary (read before adding a binary)
+## Executable boundary
 
-The reference `agentmux-adapter` is the ONLY wire-adapter binary that
-ships. The other two binaries are not wire adapters:
+Three wire-adapter binaries ship, one per transport profile:
+
+- `agentmux-adapter` is the deterministic reference oracle: fixture
+  scripts drive the frozen wire so conformance replays byte-identical
+  traces. It is the contract counterpart, not a deployment target.
+- `agentmux-adapter-tmux` is the live tmux adapter: one
+  privately-owned tmux server per instance, paste submit, capture-pane
+  look, no choice raising (generic profile only).
+- `agentmux-adapter-pty` is the live pty adapter (behind the `pty`
+  Cargo feature): one privately-owned portable-pty child per
+  instance, master-write submit with the terminator evidence rule,
+  terminal-snapshot look, no choice raising (generic profile only).
+
+The other two binaries are not wire adapters:
 
 - `agentmux-poc-acp` is a standalone ACP TUI driver: it spawns an ACP agent
   subprocess for interactive use. It speaks the ACP protocol to an
   agent, not the agent-adapter wire to a supervisor.
 - `agentmux-poc-pty` is a libghostty-vt smoke POC behind the default-off
   `pty` Cargo feature. The relay never uses it; it constructs its own
-  `PtyTransport` per target.
+  `PtyTransport` per target, and the live pty adapter constructs its
+  own child per instance — neither goes through this binary.
 
-There is no tmux adapter binary: tmux is hosting, served in-process by
-the tmux transport. Per-transport adapter executables (an ACP-profile
-adapter binary, a tmux-profile one, and beyond) are follow-on work, not
-v0.11.0 — this reference adapter is the conformance counterpart and the
-release rail's real-adapter substitution until they land.
+There is no tmux adapter binary beyond `agentmux-adapter-tmux`:
+tmux is a hosting mechanism (child process management for coder
+sessions), not an adapter transport of its own. Per-transport
+adapter executables beyond tmux and pty are follow-on work.

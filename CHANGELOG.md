@@ -7,6 +7,17 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Added
+
+- **Live tmux and pty wire adapters:** `agentmux-adapter-tmux` and
+  `agentmux-adapter-pty` speak the frozen agent-adapter wire against
+  real terminal transports — one privately-owned tmux server or
+  portable-pty child per adapter instance, paste/master-write submit
+  with the terminator evidence rule, capture-pane/terminal-snapshot
+  look, no choice raising (generic profile). The reference
+  `agentmux-adapter` stays on as the deterministic conformance
+  oracle.
+
 ## [0.11.0] - 2026-12-10
 
 ### Added

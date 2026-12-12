@@ -9,10 +9,10 @@
 use serde_json::{Value, json};
 
 use super::Adapter;
+use super::backend::{SubmitMember, SubmitTurn};
 use super::binding::{CallKind, Direction};
 use super::choice::{ChoiceResolver, GateDecision};
-use super::script::ScriptedChoice;
-use super::{PendingChoice, PendingSubmit};
+use super::{InFlightSubmit, PendingChoice, PendingSubmit};
 
 fn base64_decode(text: &str) -> Option<Vec<u8>> {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -149,8 +149,8 @@ impl Adapter<'_> {
             );
             return None;
         }
-        let message_id = match self.validate_members(params) {
-            Ok(message_id) => message_id,
+        let (message_id, members) = match self.validate_members(params) {
+            Ok(validated) => validated,
             Err(reason) => {
                 self.answer_structural(
                     envelope.get("id"),
@@ -176,16 +176,76 @@ impl Adapter<'_> {
             self.table.retire(Direction::Inbound, wire);
             return None;
         }
-        let turn = self.config.script.turn_for(&correlation);
-        let ack = turn
-            .map(|turn| turn.ack.as_outcome())
-            .unwrap_or(OutcomeLiteral::Submitted);
-        let choices: Vec<ScriptedChoice> =
-            turn.map(|turn| turn.choices.clone()).unwrap_or_default();
-        if choices.is_empty() {
-            self.complete_submit(id, wire, &correlation, ack);
-            return None;
+        // Effect off the dispatch loop on the live path:
+        // admission and control stay runnable while the write
+        // runs, so a concurrent second submit is validated and
+        // refused busy HERE, at admission, before any of its
+        // bytes exist — never queued behind a successful first
+        // turn. The scripted reference path and replay keep the
+        // synchronous call (see `async_submit`).
+        if !self.async_submit {
+            let turn = self.backend.submit(&correlation, &members);
+            return self.process_submit_turn(
+                id,
+                wire,
+                &correlation,
+                &message_id,
+                turn,
+            );
         }
+        let (tx, rx) = std::sync::mpsc::channel::<SubmitTurn>();
+        let backend = std::sync::Arc::clone(&self.backend);
+        let worker_correlation = correlation.clone();
+        let spawned = std::thread::Builder::new()
+            .name("adapter-submit".to_string())
+            .spawn(move || {
+                let turn = backend.submit(&worker_correlation, &members);
+                let _ = tx.send(turn);
+            });
+        match spawned {
+            Ok(handle) => {
+                self.in_flight_submit = Some(InFlightSubmit {
+                    id: id.clone(),
+                    inbound_wire: wire,
+                    correlation,
+                    message_id,
+                    rx,
+                    handle,
+                });
+            },
+            Err(_) => {
+                // The effect was never attempted: provable
+                // non-submission, and the gate frees.
+                drop(rx);
+                self.complete_submit(
+                    id,
+                    wire,
+                    &correlation,
+                    OutcomeLiteral::TransportUnavailable,
+                );
+            },
+        }
+        None
+    }
+
+    /// Processes one completed submit effect: terminal ack inline,
+    /// or the requestChoice raise that holds the turn open until
+    /// its reply resolves it. Shared by the synchronous replay
+    /// call and the live worker drain, so both paths ack
+    /// identically.
+    pub(crate) fn process_submit_turn(
+        &mut self,
+        id: &Value,
+        wire: u64,
+        correlation: &str,
+        message_id: &str,
+        turn: SubmitTurn,
+    ) -> Option<i32> {
+        let correlation = correlation.to_string();
+        let Some(choice) = turn.choice else {
+            self.complete_submit(id, wire, &correlation, turn.ack);
+            return None;
+        };
         let request_id = match self.table.mint(CallKind::RequestChoice, None) {
             Ok(id) => id,
             Err(_) => {
@@ -217,7 +277,6 @@ impl Adapter<'_> {
                 return None;
             },
         }
-        let choice = &choices[0];
         let deciders = if choice.deciders.is_empty() {
             vec![self.config.target_session.clone()]
         } else {
@@ -267,12 +326,95 @@ impl Adapter<'_> {
         self.pending_submit = Some(PendingSubmit {
             correlation,
             inbound_wire: wire,
+            ack: turn.ack,
             choice: Some(PendingChoice {
                 wire_id: request_id,
                 resolver: ChoiceResolver::new(),
             }),
         });
         None
+    }
+
+    /// Drains one completed submit effect, if any, before the next
+    /// frame is admitted: ack wire order matches admission order,
+    /// and the single-flight gate frees (or holds, on unknown)
+    /// exactly when the outcome is processed. A worker that
+    /// vanished without sending (panic before its send) completes
+    /// as unknown — the conservative retention.
+    pub(crate) fn drain_submit_completion(&mut self) {
+        // A fence-retired worker drains silently: its attempt was
+        // already answered unknown at the hint, so a late outcome
+        // must never ack twice or reopen the held turn. Reap the
+        // handle once the worker finishes.
+        if let Some(retired) = self.retired_submit.take() {
+            if retired.handle.is_finished() {
+                let _ = retired.handle.join();
+            } else {
+                self.retired_submit = Some(retired);
+            }
+        }
+        let Some(inflight) = self.in_flight_submit.take() else {
+            return;
+        };
+        match inflight.rx.try_recv() {
+            Ok(turn) => {
+                let _ = inflight.handle.join();
+                self.process_submit_turn(
+                    &inflight.id,
+                    inflight.inbound_wire,
+                    &inflight.correlation,
+                    &inflight.message_id,
+                    turn,
+                );
+            },
+            Err(std::sync::mpsc::TryRecvError::Empty)
+                if !inflight.handle.is_finished() =>
+            {
+                self.in_flight_submit = Some(inflight);
+            },
+            Err(_) => {
+                let _ = inflight.handle.join();
+                match inflight.rx.try_recv() {
+                    Ok(turn) => {
+                        self.process_submit_turn(
+                            &inflight.id,
+                            inflight.inbound_wire,
+                            &inflight.correlation,
+                            &inflight.message_id,
+                            turn,
+                        );
+                    },
+                    Err(_) => {
+                        self.complete_submit(
+                            &inflight.id,
+                            inflight.inbound_wire,
+                            &inflight.correlation,
+                            OutcomeLiteral::SubmissionUnknown,
+                        );
+                    },
+                }
+            },
+        }
+    }
+
+    /// Bounded wait for a submit worker to finish, for exit-path
+    /// terminalization only. Polls completion instead of joining
+    /// unboundedly: a wedged effect must not wedge exit — after
+    /// the bound the caller detaches (dropping the handle) and
+    /// the outcome channel is closed on drop. Returns whether
+    /// the worker finished within the bound.
+    pub(crate) fn join_worker_bounded(
+        handle: &std::thread::JoinHandle<()>,
+        bound: std::time::Duration,
+    ) -> bool {
+        let deadline = std::time::Instant::now() + bound;
+        while !handle.is_finished() {
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        true
     }
 
     pub(crate) fn complete_submit(
@@ -343,12 +485,12 @@ impl Adapter<'_> {
     /// generation binding, known content type (never a default
     /// latency), and a present string payload that decodes as base64.
     /// A missing or non-string payload is refused, never defaulted to
-    /// "". Returns the first member's message id; every member must
-    /// carry one.
+    /// "". Returns the first member's message id plus every member's
+    /// decoded effect input, in order; every member must carry one.
     pub(crate) fn validate_members(
         &self,
         params: &Value,
-    ) -> Result<String, String> {
+    ) -> Result<(String, Vec<SubmitMember>), String> {
         let members =
             params.get("members").and_then(Value::as_array).ok_or_else(
                 || "submit members must be a non-empty array".to_string(),
@@ -360,9 +502,10 @@ impl Adapter<'_> {
             .binding
             .as_ref()
             .ok_or_else(|| "no captured binding for submit".to_string())?;
+        let mut decoded = Vec::with_capacity(members.len());
         for (index, member) in members.iter().enumerate() {
             let position = format!("member {index}");
-            member
+            let message_id = member
                 .get("message_id")
                 .and_then(Value::as_str)
                 .filter(|message_id| !message_id.is_empty())
@@ -398,21 +541,29 @@ impl Adapter<'_> {
             {
                 return Err(format!("unknown content type {content_type:?}"));
             }
-            match member.get("payload_b64").and_then(Value::as_str) {
-                Some(payload) if base64_decode(payload).is_some() => {},
-                _ => {
+            let payload = match member
+                .get("payload_b64")
+                .and_then(Value::as_str)
+            {
+                Some(payload) => base64_decode(payload).ok_or_else(|| {
+                    "submit member payload is not base64".to_string()
+                })?,
+                None => {
                     return Err(
                         "submit member payload is not base64".to_string()
                     );
                 },
-            }
+            };
+            decoded.push(SubmitMember {
+                message_id: message_id.to_string(),
+                content_type: content_type.to_string(),
+                payload,
+            });
         }
-        members
+        let message_id = decoded
             .first()
-            .and_then(|member| member.get("message_id"))
-            .and_then(Value::as_str)
-            .filter(|message_id| !message_id.is_empty())
-            .map(str::to_string)
-            .ok_or_else(|| "submit member needs a message id".to_string())
+            .map(|member| member.message_id.clone())
+            .ok_or_else(|| "submit member needs a message id".to_string())?;
+        Ok((message_id, decoded))
     }
 }
