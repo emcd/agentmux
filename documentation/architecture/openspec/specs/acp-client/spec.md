@@ -1,21 +1,21 @@
 # acp-client Specification
 
 ## Purpose
-The ACP integration surface — covers both the standalone `agentmux-acp` TUI binary and the shared `src/acp/` module used by the relay delivery subsystem for ACP-backed target sessions. The spec governs ACP protocol initialization, session lifecycle (session/new + session/load), the background reader thread that ingests `session/update` notifications into the shared replay buffer, stdin writer serialization, and ACP permission handling. The relay-side and binary-side contracts share one canonical vocabulary so both surfaces stay in lockstep.
+The ACP integration surface — covers both the standalone `agentmux-poc-acp` TUI binary and the shared `src/acp/` module used by the relay delivery subsystem for ACP-backed target sessions. The spec governs ACP protocol initialization, session lifecycle (session/new + session/load), the background reader thread that ingests `session/update` notifications into the shared replay buffer, stdin writer serialization, and ACP permission handling. The relay-side and binary-side contracts share one canonical vocabulary so both surfaces stay in lockstep.
 ## Requirements
 ### Requirement: ACP Client Binary
-The system SHALL provide a standalone `agentmux-acp` binary that connects directly to an ACP-compatible agent via stdio, initializes the ACP protocol, and provides an interactive text interface for sending prompts and viewing responses.
+The system SHALL provide a standalone `agentmux-poc-acp` binary that connects directly to an ACP-compatible agent via stdio, initializes the ACP protocol, and provides an interactive text interface for sending prompts and viewing responses.
 
 #### Scenario: Successful connection
-- **WHEN** `agentmux-acp --command "opencode acp"` is invoked
+- **WHEN** `agentmux-poc-acp --command "opencode acp"` is invoked
 - **THEN** the binary spawns the ACP agent, sends `initialize`, creates or loads a session, and presents an interactive TUI
 
 #### Scenario: Session resumption
-- **WHEN** `agentmux-acp --command "opencode acp" --session-id <id>` is invoked
+- **WHEN** `agentmux-poc-acp --command "opencode acp" --session-id <id>` is invoked
 - **THEN** the binary loads the existing session by ID rather than creating a new one
 
 ### Requirement: Interactive Prompt Interface
-The agentmux-acp TUI SHALL accept text input and send it as a raw prompt to the ACP server, displaying the streamed response in the output area.
+The agentmux-poc-acp TUI SHALL accept text input and send it as a raw prompt to the ACP server, displaying the streamed response in the output area.
 
 #### Scenario: Send prompt
 - **WHEN** the user types text and presses Enter in the TUI input area
@@ -27,7 +27,7 @@ The agentmux-acp TUI SHALL accept text input and send it as a raw prompt to the 
 - **THEN** the TUI remains responsive (renders streaming output) but input is queued or blocked until the prompt completes
 
 ### Requirement: Conversation History Display
-The agentmux-acp TUI SHALL display the full conversation history in a scrollable area with visual distinction between user messages and assistant responses.
+The agentmux-poc-acp TUI SHALL display the full conversation history in a scrollable area with visual distinction between user messages and assistant responses.
 
 #### Scenario: User message styling
 - **WHEN** a user prompt is sent
@@ -43,7 +43,7 @@ The `src/acp/` module SHALL serve as the shared home for all ACP-specific
 implementation: the stdio client (`AcpStdioClient`), the ACP transport
 implementation of the `Transport` trait, ACP delivery state, ACP permission
 handling, and the ACP worker-driver lifecycle (bootstrap/respawn). Both the relay
-delivery subsystem and the `agentmux-acp` binary SHALL use types from `src/acp/`.
+delivery subsystem and the `agentmux-poc-acp` binary SHALL use types from `src/acp/`.
 
 The relay delivery subsystem SHALL NOT host ACP-specific implementation code.
 The ACP stdio client, transport, delivery state, permission handling, and
@@ -61,7 +61,7 @@ relay's own registries, not ACP protocol code.
 
 #### Scenario: Client uses shared module
 
-- **WHEN** the `agentmux-acp` binary connects to an ACP server
+- **WHEN** the `agentmux-poc-acp` binary connects to an ACP server
 - **THEN** it uses `AcpStdioClient` from the `src/acp/client` module
 
 #### Scenario: No ACP delivery or lifecycle code in relay/delivery/
@@ -76,7 +76,7 @@ relay's own registries, not ACP protocol code.
   relay's own registries
 
 ### Requirement: Clean Shutdown
-The agentmux-acp binary SHALL cleanly terminate the ACP child process and restore the terminal on exit.
+The agentmux-poc-acp binary SHALL cleanly terminate the ACP child process and restore the terminal on exit.
 
 #### Scenario: Ctrl+C exit
 - **WHEN** the user presses Ctrl+C in the TUI
@@ -99,7 +99,7 @@ repeated reads of the same state without disturbing other consumers.
 
 **Cursor accessor (non-consuming):** takes a cursor position (`usize` offset
 into the buffer) and returns all entries from that offset onward, along with the
-new cursor value. Used by the `agentmux-acp` debug TUI binary to read only
+new cursor value. Used by the `agentmux-poc-acp` debug TUI binary to read only
 entries that arrived since the last render iteration. The buffer is not mutated;
 the caller advances its own cursor.
 

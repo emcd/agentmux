@@ -16,13 +16,13 @@ This directory contains executable entrypoints.
   - reads newline-delimited JSON-RPC 2.0 frames on stdin, executes
     scripted turns from a TOML fixture, writes response frames on
     stdout; diagnostics go to stderr, stdout carries frames only.
-- `agentmux_acp.rs` (`agentmux-acp`)
+- `agentmux_acp.rs` (`agentmux-poc-acp`)
   - standalone ACP TUI driver: launches an ACP server (for example
     `opencode acp`) as a subprocess and drives a prompt/response
     session through it.
   - not a wire adapter: it speaks ACP to its child, not the
     agent-adapter wire to the relay.
-- `agentmux_pty.rs` (`agentmux-pty`, requires the `pty` feature)
+- `agentmux_pty.rs` (`agentmux-poc-pty`, requires the `pty` feature)
   - libghostty-vt smoke POC: operator smoke-test entry point for the
     terminal binding (spawn a child under a portable-pty PTY, pump
     output through a libghostty-vt terminal, render via ratatui,

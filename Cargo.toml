@@ -92,11 +92,11 @@ name = "agentmux-adapter"
 path = "src/bin/agentmux_adapter.rs"
 
 [[bin]]
-name = "agentmux-acp"
+name = "agentmux-poc-acp"
 path = "src/bin/agentmux_acp.rs"
 
 [[bin]]
-name = "agentmux-pty"
+name = "agentmux-poc-pty"
 path = "src/bin/agentmux_pty.rs"
 required-features = ["pty"]
 
