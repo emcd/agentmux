@@ -3,7 +3,8 @@
     "agentmux": {
       "command": "mcp-revolver",
       "args": [
-        "--", "cargo", "run", "--bin", "agentmux", "--",
+        "--build-with", "cargo build --bin agentmux", "--",
+        "./target/debug/agentmux",
         "host", "mcp"
       ]
     },

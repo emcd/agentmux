@@ -59,12 +59,10 @@
       "type": "local",
       "command": [
         "mcp-revolver",
+        "--build-with",
+        "cargo build --bin agentmux",
         "--",
-        "cargo",
-        "run",
-        "--bin",
-        "agentmux",
-        "--",
+        "./target/debug/agentmux",
         "host",
         "mcp"
       ],
