@@ -37,9 +37,9 @@ particular:
   the frozen wire. Nothing in the relay launches it in
   production; tests point the supervisor at it (or at fixture
   scripts) to prove the fencing.
-- `agentmux-acp` is a standalone ACP TUI driver, not a wire
+- `agentmux-poc-acp` is a standalone ACP TUI driver, not a wire
   adapter. The relay never spawns it.
-- `agentmux-pty` is a libghostty-vt smoke POC for operators.
+- `agentmux-poc-pty` is a libghostty-vt smoke POC for operators.
   The relay never spawns it either; it builds its own
   `PtyTransport` per target.
 - There is no tmux adapter binary. tmux is hosting, not an

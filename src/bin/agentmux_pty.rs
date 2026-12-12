@@ -1,4 +1,4 @@
-//! `agentmux-pty` — operator smoke-test entry point for the libghostty-vt binding.
+//! `agentmux-poc-pty` — operator smoke-test entry point for the libghostty-vt binding.
 //!
 //! This binary exercises the libghostty-vt Rust binding surface used by the
 //! Pty transport. It exists so operators can smoke-test Pty sessions
@@ -6,14 +6,14 @@
 //! portable-pty PTY, pump the child's terminal output through a
 //! libghostty-vt `Terminal` on the main thread, render via ratatui, and
 //! round-trip keystrokes back through the PTY via `key::Encoder`.
-//! Pattern mirrors `agentmux-acp`.
+//! Pattern mirrors `agentmux-poc-acp`.
 //!
 //! Status: operator smoke-test entry point. The relay does not use this
 //! binary; the relay constructs its own `PtyTransport` per target via
 //! `TransportImpl::pty`. Gated behind the default-off `pty` Cargo
 //! feature so default builds do not pull in libghostty-vt /
 //! portable-pty and do not invoke Zig. The bin target name uses a
-//! hyphen; the Cargo binary is named `agentmux-pty`.
+//! hyphen; the Cargo binary is named `agentmux-poc-pty`.
 //!
 //! Note: this smoke binary accepts a `--term-protocol <value>` CLI
 //! flag (defaulting to `xterm-256color`) so an operator can smoke-test
@@ -25,8 +25,8 @@
 //! design.
 //!
 //! ```bash
-//! cargo build --features pty --bin agentmux-pty
-//! cargo run --features pty --bin agentmux-pty -- /bin/bash
+//! cargo build --features pty --bin agentmux-poc-pty
+//! cargo run --features pty --bin agentmux-poc-pty -- /bin/bash
 //! ```
 //!
 //! Thread-safety note: libghostty-vt types are `!Send + !Sync`. The
@@ -97,7 +97,7 @@ fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (program, program_args, cwd, term_protocol) = parse_args(&args)?;
     eprintln!(
-        "agentmux-pty: cols={COLS} rows={ROWS} term={} cmd={program:?} args={program_args:?} cwd={cwd:?}",
+        "agentmux-poc-pty: cols={COLS} rows={ROWS} term={} cmd={program:?} args={program_args:?} cwd={cwd:?}",
         term_protocol.as_env_var()
     );
 
@@ -189,7 +189,7 @@ fn main() -> Result<()> {
         .map_err(|e| anyhow!("on_device_attributes: {e}"))?;
 
     terminal
-        .on_xtversion(|_t| Some("agentmux-pty (libghostty-vt POC)"))
+        .on_xtversion(|_t| Some("agentmux-poc-pty (libghostty-vt POC)"))
         .map_err(|e| anyhow!("on_xtversion: {e}"))?;
 
     terminal
@@ -502,7 +502,7 @@ fn render_screen(frame: &mut Frame<'_>, terminal: &Terminal<'_, '_>) {
     let area = frame.area();
     let block = Block::default()
         .borders(Borders::ALL)
-        .title(" agentmux-pty (libghostty-vt POC) — Ctrl+C to quit ");
+        .title(" agentmux-poc-pty (libghostty-vt POC) — Ctrl+C to quit ");
     let inner = block.inner(area);
     frame.render_widget(block, area);
 

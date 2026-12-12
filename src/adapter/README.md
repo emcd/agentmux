@@ -88,10 +88,10 @@ frames.
 The reference `agentmux-adapter` is the ONLY wire-adapter binary that
 ships. The other two binaries are not wire adapters:
 
-- `agentmux-acp` is a standalone ACP TUI driver: it spawns an ACP agent
+- `agentmux-poc-acp` is a standalone ACP TUI driver: it spawns an ACP agent
   subprocess for interactive use. It speaks the ACP protocol to an
   agent, not the agent-adapter wire to a supervisor.
-- `agentmux-pty` is a libghostty-vt smoke POC behind the default-off
+- `agentmux-poc-pty` is a libghostty-vt smoke POC behind the default-off
   `pty` Cargo feature. The relay never uses it; it constructs its own
   `PtyTransport` per target.
 

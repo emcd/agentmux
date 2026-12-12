@@ -29,7 +29,7 @@ id = "acp-broken"
 
 [coders.acp]
 channel = "stdio"
-command = "/definitely/missing/agentmux-acp"
+command = "/definitely/missing/agentmux-poc-acp"
 "#,
     )
     .expect("write coders config");
@@ -96,7 +96,7 @@ id = "acp-broken"
 
 [coders.acp]
 channel = "stdio"
-command = "/definitely/missing/agentmux-acp"
+command = "/definitely/missing/agentmux-poc-acp"
 "#,
     )
     .expect("write coders config");
