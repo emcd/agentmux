@@ -110,6 +110,20 @@ BOUNDARIES = [
         "handles only, so a dependency on relay internals or sibling "
         "product modules breaks the no-back-edge contract",
     ),
+    (
+        Path("src/adapter_acp"),
+        {
+            "relay": "src/relay",
+            "mcp": "src/mcp",
+            "acp": "src/acp",
+            "tmux": "src/tmux",
+            "pty": "src/pty",
+            "transports": "src/transports",
+        },
+        "it implements the ACP profile of the frozen wire with opaque "
+        "handles only, so a dependency on relay internals or sibling "
+        "product modules breaks the no-back-edge contract",
+    ),
 ]
 
 # The leading delimiter is matched but not reported from: a statement following
