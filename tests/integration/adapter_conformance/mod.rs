@@ -12,10 +12,10 @@
 //! stays a draft until the canonical decide operation lands. The
 //! citation lint lives with the replay driver and runs with the fixtures.
 //! No MCP request/response shape appears in any case. The gate runs a
-//! binary x suite matrix (`ADAPTER_SUITES`): the reference suite is
-//! the only entry until the per-transport binaries land, and each
-//! suite names its own fixture directory — no heuristic decides where
-//! a transcript runs.
+//! binary x suite matrix (`ADAPTER_SUITES`): the reference oracle plus
+//! one live suite per shipping transport adapter, each suite naming
+//! its own fixture directory — no heuristic decides where a
+//! transcript runs.
 
 mod harness;
 mod replay;
@@ -70,16 +70,30 @@ pub(crate) struct AdapterSuite {
     pub(crate) transcripts: &'static str,
 }
 
-/// Adapter suites the conformance gate runs. The reference suite is
-/// the only entry until the per-transport binaries land; adding a
-/// suite (binary plus fixture directory) extends the matrix without
-/// touching the driver. Binary paths resolve at compile time: each
-/// adapter ships as a bin target beside the test.
-pub(crate) const ADAPTER_SUITES: &[AdapterSuite] = &[AdapterSuite {
-    name: "reference",
-    binary: env!("CARGO_BIN_EXE_agentmux-adapter"),
-    transcripts: "tests/fixtures/adapter/transcripts",
-}];
+/// Adapter suites the conformance gate runs: the reference oracle
+/// plus one live suite per shipping transport adapter. Binary paths
+/// resolve at compile time: each adapter ships as a bin target
+/// beside the test. Adding a suite (binary plus fixture directory)
+/// extends the matrix without touching the driver; the pty suite
+/// joins only with the `pty` feature that builds its binary.
+pub(crate) const ADAPTER_SUITES: &[AdapterSuite] = &[
+    AdapterSuite {
+        name: "reference",
+        binary: env!("CARGO_BIN_EXE_agentmux-adapter"),
+        transcripts: "tests/fixtures/adapter/transcripts",
+    },
+    AdapterSuite {
+        name: "tmux",
+        binary: env!("CARGO_BIN_EXE_agentmux-adapter-tmux"),
+        transcripts: "tests/fixtures/adapter/transcripts-tmux",
+    },
+    #[cfg(feature = "pty")]
+    AdapterSuite {
+        name: "pty",
+        binary: env!("CARGO_BIN_EXE_agentmux-adapter-pty"),
+        transcripts: "tests/fixtures/adapter/transcripts-pty",
+    },
+];
 
 /// Fixture directories the suite loads, driven by the same matrix
 /// the replay gate runs: every registered suite's transcripts. The

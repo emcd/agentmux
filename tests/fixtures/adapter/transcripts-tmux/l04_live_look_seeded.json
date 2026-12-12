@@ -1,0 +1,162 @@
+{
+  "requirement": "Relay reads adapter output through a poll look RPC",
+  "capability": "adapter-look-poll",
+  "limit": null,
+  "description": "Live tmux look: a submitted unit lands in the pane and the next poll returns a fresh live snapshot whose entries are the seed markers plus the delivered line.",
+  "spawn": {
+    "args": [
+      "--target",
+      "seat-1",
+      "--profile",
+      "generic",
+      "--initial-command",
+      "tests/fixtures/adapter/panes/seed-tmux.sh",
+      "--directory",
+      "."
+    ],
+    "env": {}
+  },
+  "bind": {
+    "expect_hello_subset": {
+      "adapter_profile": "generic",
+      "target_session": "seat-1",
+      "protocol_major": 2,
+      "protocol_minor": 0
+    },
+    "hello_result": {
+      "runtime_instance": "test-instance-1",
+      "adapter_generation": 7,
+      "selected_major": 2,
+      "selected_minor": 0,
+      "negotiated_limits": {
+        "max_frame_bytes": 1048576,
+        "queue_tx_bytes": 16777216,
+        "queue_rx_bytes": 16777216,
+        "max_control_pending": 32,
+        "max_events_per_second": 100,
+        "window_seconds": 1,
+        "max_submits_in_flight": 64,
+        "max_choices_in_flight": 16,
+        "max_looks_in_flight": 8,
+        "drain_wait_ms": 250
+      },
+      "snapshot_b64": ""
+    },
+    "hello_result_raw": null
+  },
+  "frames": [
+    {
+      "send": {
+        "jsonrpc": "2.0",
+        "id": "11",
+        "method": "adapter.submit",
+        "params": {
+          "protocol_major": 2,
+          "protocol_minor": 0,
+          "runtime_instance": "test-instance-1",
+          "target_session": "seat-1",
+          "adapter_generation": 7,
+          "correlation_id": "c-1",
+          "members": [
+            {
+              "message_id": "m-c-1",
+              "target_session": "seat-1",
+              "adapter_generation": 7,
+              "content_type": "default",
+              "payload_b64": "aGVsbG8gcGFuZQo="
+            }
+          ]
+        }
+      }
+    },
+    {
+      "expect": {
+        "jsonrpc": "2.0",
+        "id": "11",
+        "result": {
+          "outcome": "Submitted",
+          "correlation_id": "c-1"
+        }
+      }
+    },
+    {
+      "expect": {
+        "method": "adapter.persistState"
+      },
+      "capture_id_as": "pid",
+      "capture_correlation_as": "pcorr"
+    },
+    {
+      "send": {
+        "jsonrpc": "2.0",
+        "id": "$pid",
+        "result": {
+          "correlation_id": "$pcorr",
+          "persisted": true
+        }
+      }
+    },
+    {
+      "expect_quiet_ms": 500
+    },
+    {
+      "send": {
+        "jsonrpc": "2.0",
+        "id": "12",
+        "method": "relay.look",
+        "params": {
+          "protocol_major": 2,
+          "protocol_minor": 0,
+          "runtime_instance": "test-instance-1",
+          "target_session": "seat-1",
+          "adapter_generation": 7,
+          "correlation_id": "l-1",
+          "look_handle_id": "h-1",
+          "prime_timeout_ms": 1000
+        }
+      }
+    },
+    {
+      "expect": {
+        "jsonrpc": "2.0",
+        "id": "12",
+        "result": {
+          "correlation_id": "l-1",
+          "adapter_generation": 7,
+          "entries": [
+            {
+              "kind": "text",
+              "seq": 1,
+              "text_b64": "U0VFRC1UTVVYLTE=",
+              "truncated": false
+            },
+            {
+              "kind": "text",
+              "seq": 2,
+              "text_b64": "U0VFRC1UTVVYLTI=",
+              "truncated": false
+            },
+            {
+              "kind": "text",
+              "seq": 3,
+              "text_b64": "aGVsbG8gcGFuZQ==",
+              "truncated": false
+            }
+          ],
+          "entries_total": 3,
+          "returned_entries_count": 3,
+          "freshness": "fresh",
+          "snapshot_source": "live",
+          "stale": false,
+          "discontinuity": false
+        }
+      }
+    },
+    {
+      "close_input": true
+    },
+    {
+      "expect_eof": true
+    }
+  ]
+}

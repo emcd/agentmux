@@ -1,0 +1,107 @@
+{
+  "requirement": "Adapter submit replies preserve the submission-evidence trichotomy",
+  "capability": "adapter-submit-acks",
+  "limit": null,
+  "description": "Live tmux submit of an unterminated unit: pane acceptance without a line terminator leaves receipt unproven, so the adapter reports SubmissionUnknown with the unproven-write basis.",
+  "spawn": {
+    "args": [
+      "--target",
+      "seat-1",
+      "--profile",
+      "generic",
+      "--initial-command",
+      "tests/fixtures/adapter/panes/seed-tmux.sh",
+      "--directory",
+      "."
+    ],
+    "env": {}
+  },
+  "bind": {
+    "expect_hello_subset": {
+      "adapter_profile": "generic",
+      "target_session": "seat-1",
+      "protocol_major": 2,
+      "protocol_minor": 0
+    },
+    "hello_result": {
+      "runtime_instance": "test-instance-1",
+      "adapter_generation": 7,
+      "selected_major": 2,
+      "selected_minor": 0,
+      "negotiated_limits": {
+        "max_frame_bytes": 1048576,
+        "queue_tx_bytes": 16777216,
+        "queue_rx_bytes": 16777216,
+        "max_control_pending": 32,
+        "max_events_per_second": 100,
+        "window_seconds": 1,
+        "max_submits_in_flight": 64,
+        "max_choices_in_flight": 16,
+        "max_looks_in_flight": 8,
+        "drain_wait_ms": 250
+      },
+      "snapshot_b64": ""
+    },
+    "hello_result_raw": null
+  },
+  "frames": [
+    {
+      "send": {
+        "jsonrpc": "2.0",
+        "id": "11",
+        "method": "adapter.submit",
+        "params": {
+          "protocol_major": 2,
+          "protocol_minor": 0,
+          "runtime_instance": "test-instance-1",
+          "target_session": "seat-1",
+          "adapter_generation": 7,
+          "correlation_id": "c-2",
+          "members": [
+            {
+              "message_id": "m-c-2",
+              "target_session": "seat-1",
+              "adapter_generation": 7,
+              "content_type": "default",
+              "payload_b64": "cGFya2VkLXBhcnRpYWw="
+            }
+          ]
+        }
+      }
+    },
+    {
+      "expect": {
+        "jsonrpc": "2.0",
+        "id": "11",
+        "result": {
+          "outcome": "SubmissionUnknown",
+          "correlation_id": "c-2",
+          "evidence_basis": "unproven_write"
+        }
+      }
+    },
+    {
+      "expect": {
+        "method": "adapter.persistState"
+      },
+      "capture_id_as": "pid",
+      "capture_correlation_as": "pcorr"
+    },
+    {
+      "send": {
+        "jsonrpc": "2.0",
+        "id": "$pid",
+        "result": {
+          "correlation_id": "$pcorr",
+          "persisted": true
+        }
+      }
+    },
+    {
+      "close_input": true
+    },
+    {
+      "expect_eof": true
+    }
+  ]
+}

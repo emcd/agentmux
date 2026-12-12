@@ -232,6 +232,9 @@ impl PtyBackend {
     /// and terminal threads. Fails closed when the pair, the
     /// command, or the terminal cannot be established.
     ///
+    /// A command naming a path separator resolves against
+    /// `directory`; bare names resolve via `PATH`.
+    ///
     /// # Errors
     ///
     /// Returns a reason when any construction step fails.
@@ -284,6 +287,19 @@ impl PtyBackend {
             .map_err(|cause| {
                 format!("pty command tokenize failed: {cause}")
             })?;
+        // A command naming a path separator is a path, not a `PATH`
+        // lookup: resolve relative paths against the session
+        // directory, since portable-pty's spawn does `PATH` lookup
+        // only and would otherwise fail a relative script path.
+        // Bare names keep `PATH` resolution.
+        let program_path = Path::new(&program);
+        let program = if program_path.components().count() > 1
+            && program_path.is_relative()
+        {
+            directory.join(program_path).display().to_string()
+        } else {
+            program
+        };
         let mut cmd = portable_pty::CommandBuilder::new(program);
         for arg in &args {
             cmd.arg(arg);

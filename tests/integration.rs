@@ -66,6 +66,8 @@ mod session_relay_revocation_recovery;
 mod session_relay_stream;
 #[path = "integration/supervisor_bind.rs"]
 mod supervisor_bind;
+#[path = "integration/supervisor_bind_live.rs"]
+mod supervisor_bind_live;
 #[path = "integration/support/mod.rs"]
 mod support;
 #[path = "integration/transport_generation_fence.rs"]
