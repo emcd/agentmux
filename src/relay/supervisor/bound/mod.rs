@@ -242,6 +242,21 @@ impl BoundAdapter {
         }
     }
 
+    /// Whether the sweep has verified its known candidate set
+    /// quiet (cleanup evidence only — never certification for
+    /// sweep-required deployments, whose verdict is always the
+    /// downgrade). Teardown uses it to stop early once cleanup
+    /// is proven and further polling cannot change the verdict.
+    pub(crate) fn sweep_known_clean(&self) -> bool {
+        match self.inner.lock() {
+            Ok(guard) => {
+                guard.process.payload_sweep_required()
+                    && guard.process.payload_sweep_verified()
+            },
+            Err(_) => false,
+        }
+    }
+
     /// Captured payloads still live (the unswept set a downgrade
     /// names): empty when no sweep is required, when the sweep
     /// verified quiet, or when nothing live is captured.
@@ -465,6 +480,15 @@ impl BoundAdapter {
             // Failed are both no-ops here (the gate below and
             // bound expiry carry the verdict).
             let _ = self.sweep_payloads_once();
+            // Sweep-required verdicts are always the downgrade:
+            // once known candidates are proven cleaned up,
+            // further polling cannot change the verdict, so stop
+            // instead of burning the whole bound.
+            if self.sweep_known_clean() {
+                let _ =
+                    self.inner.lock().map(|mut guard| guard.process.wait());
+                return false;
+            }
             std::thread::sleep(Duration::from_millis(10));
         }
         let mut guard = self.inner.lock().expect("adapter poisoned");
@@ -528,12 +552,15 @@ impl Drop for BoundAdapter {
 /// author guide). Containment is mandatory for positive: a missing
 /// read end (failed install — spawn already refuses it) latches
 /// uncertain and the slot stays failed/stopped. For
-/// may-daemonize deployments the predicate gains a fifth conjunct:
-/// a payload sweep that captured candidates before the first
-/// signal, SIGKILLed every live one by direct pid, and verified
-/// a quiet rescan — group signals cannot reach a pre-escaped
-/// payload, so the four conjuncts alone could certify while one
-/// lives. Uncertain observations
+/// may-daemonize deployments the four conjuncts can all hold
+/// while an escaped payload lives (it shed every fd and left
+/// the group), and a ppid sweep can never prove the full
+/// effect set — a helper may have launched a payload and
+/// exited between scans, reparenting it beyond any later
+/// walk. Those deployments therefore never certify Positive
+/// on sweep evidence: the sweep (pre-signal capture,
+/// direct-pid kills) runs as cleanup evidence and the verdict
+/// is the downgrade. Uncertain observations
 /// latch: once `uncertain_seen`, this handle never certifies — a
 /// later clean poll cannot talk a poisoned observation into proof,
 /// and the slot stays failed/stopped for owner recovery instead.
@@ -601,19 +628,23 @@ fn observe_cessation(inner: &mut AdapterInner) -> bool {
     if certified && inner.process.payload_sweep_required() {
         // The four conjuncts are necessary, not sufficient, for
         // a may-daemonize deployment: an escaped payload that
-        // shed every fd satisfies all four while alive. One
-        // fresh sweep pass at this poll is the fifth conjunct —
-        // quiet (zero live, zero new) certifies; pending blocks
-        // without latching; enumeration failure downgrades.
-        match inner.process.sweep_payloads_once(true) {
-            PayloadSweepOutcome::Quiet | PayloadSweepOutcome::NotRequired => {
-            },
-            PayloadSweepOutcome::Pending => return false,
-            PayloadSweepOutcome::Failed => {
-                inner.uncertain_seen = true;
-                return false;
-            },
+        // shed every fd satisfies all four while alive. The
+        // sweep runs here as cleanup evidence (known candidates
+        // killed, quiet window measured), but ppid custody can
+        // never prove the full effect set — a helper may have
+        // launched and exited between scans, reparenting its
+        // payload beyond any later walk. Sweep-required fences
+        // therefore never certify Positive: enumeration failure
+        // latches uncertain (downgrade); every other outcome
+        // also withholds proof. Certification for these
+        // deployments waits on owner-held containment through
+        // reparenting (activation gate), not on sweep quiet.
+        if let PayloadSweepOutcome::Failed =
+            inner.process.sweep_payloads_once(true)
+        {
+            inner.uncertain_seen = true;
         }
+        return false;
     }
     if certified {
         // The group is proven empty: no owned signal target

@@ -421,6 +421,12 @@ impl SupervisedProcess {
         self.payload_sweep_required
     }
 
+    /// Whether the sweep verified its known candidate set quiet
+    /// (cleanup evidence; never certification by itself).
+    pub(crate) fn payload_sweep_verified(&self) -> bool {
+        self.payload_sweep_verified
+    }
+
     /// Whether payload enumeration failed (or was forced to in
     /// tests): the downgrade latch — this handle never certifies.
     pub(crate) fn payload_enumeration_failed(&self) -> bool {
@@ -497,11 +503,12 @@ impl SupervisedProcess {
             self.payload_enumeration_failed = true;
             return;
         }
-        // A transiently incomplete snapshot (process churn mid-
-        // scan) is not a latch: capture retries on the next
-        // call. It never counts as evidence either way — the
-        // candidate set simply is not established yet.
+        // An incomplete snapshot at capture latches the
+        // downgrade: a later complete scan cannot restore
+        // ownership of descendants lost to reparenting during
+        // the gap, so no retry ever certifies over it.
         let Some(snapshot) = process_snapshot() else {
+            self.payload_enumeration_failed = true;
             return;
         };
         if self.root_payload.is_none() {
@@ -584,14 +591,13 @@ impl SupervisedProcess {
             return PayloadSweepOutcome::Failed;
         }
         let Some(snapshot) = process_snapshot() else {
-            // Incomplete evidence never counts toward quiet and
-            // breaks any window in progress, but a transient
-            // scan failure retries on the next poll; only the
-            // teardown bound (or a deterministic failure above)
-            // downgrades.
+            // Incomplete evidence fails closed: a descendant
+            // spawned and reparented during the scan gap would
+            // escape every later walk, so no retry certifies.
+            self.payload_enumeration_failed = true;
             self.payload_quiet_since = None;
             self.payload_sweep_verified = false;
-            return PayloadSweepOutcome::Pending;
+            return PayloadSweepOutcome::Failed;
         };
         let mut roots: Vec<PayloadId> = Vec::with_capacity(previous.len() + 1);
         if let Some(root) = self.root_payload {
