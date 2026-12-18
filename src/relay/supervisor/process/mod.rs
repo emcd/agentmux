@@ -333,6 +333,14 @@ pub struct SupervisedProcess {
     /// zero new discoveries. Only ever consulted when the sweep
     /// is required, and re-verified at the certification poll.
     payload_sweep_verified: bool,
+    /// The child root's identity as captured pre-signal (pid +
+    /// start marker). Rescans root their walks at identities,
+    /// never raw pids: after reap, a raw root pid could name a
+    /// reused unrelated process.
+    root_payload: Option<payload::PayloadId>,
+    /// Consecutive quiet sweep passes. Certification requires
+    /// two: one empty pass cannot establish a quiet window.
+    payload_quiet_passes: u32,
     /// Test-only seam mirroring the signal probe's role: forces
     /// enumeration failure so the downgrade path is testable on
     /// platforms where enumeration works.
@@ -450,6 +458,8 @@ impl SupervisedProcess {
                     captured_payloads: None,
                     payload_enumeration_failed: false,
                     payload_sweep_verified: false,
+                    root_payload: None,
+                    payload_quiet_passes: 0,
                     #[cfg(test)]
                     force_payload_enumeration_failure: false,
                     #[cfg(test)]

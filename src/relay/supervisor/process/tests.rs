@@ -548,7 +548,9 @@ fn enumeration_finds_descendants_post_order() {
     let leader_pid = child.id();
     let daemon_pid = wait_pid_file(&dir.path().join("daemon.pid"));
     let intermediate_pid = wait_pid_file(&dir.path().join("intermediate.pid"));
-    let found = payload::enumerate_descendants(&[leader_pid])
+    let root_id =
+        payload::payload_identity(leader_pid).expect("leader identity");
+    let found = payload::enumerate_descendants(&[root_id])
         .expect("enumeration available on this platform");
     let pids: Vec<u32> = found.iter().map(|c| c.pid).collect();
     assert!(pids.contains(&daemon_pid), "daemon discovered: {pids:?}");
@@ -580,7 +582,7 @@ fn enumeration_finds_descendants_post_order() {
     );
     // Cleanup: sweep-kill the daemon by identity, then reap the
     // leader through its own group termination.
-    let _ = payload::kill_payload(&daemon_id);
+    let _ = payload::kill_payload_verified(&daemon_id);
     child.terminate();
     let _ = child.wait();
     for _ in 0..100 {
@@ -612,7 +614,9 @@ fn post_reap_walk_misses_reparented_daemon() {
     let intermediate_pid = wait_pid_file(&dir.path().join("intermediate.pid"));
     // Pre-signal walk (the fence's capture point) sees the
     // daemon through its intact parent chain.
-    let before = payload::enumerate_descendants(&[leader_pid])
+    let root_id =
+        payload::payload_identity(leader_pid).expect("leader identity");
+    let before = payload::enumerate_descendants(&[root_id])
         .expect("enumeration available on this platform");
     assert!(
         before.iter().any(|c| c.pid == daemon_pid),
@@ -638,7 +642,7 @@ fn post_reap_walk_misses_reparented_daemon() {
     );
     // Post-mortem walk from the dead leader is blind: this is
     // why capture must precede the signal.
-    let after = payload::enumerate_descendants(&[leader_pid])
+    let after = payload::enumerate_descendants(&[root_id])
         .expect("enumeration available on this platform");
     assert!(
         !after.iter().any(|c| c.pid == daemon_pid),
@@ -656,4 +660,32 @@ fn post_reap_walk_misses_reparented_daemon() {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     assert!(!pid_exists(daemon_pid), "daemon cleaned up");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_stat_parser_tolerates_non_utf8_comm() {
+    // comm may carry arbitrary non-UTF-8 bytes (prctl PR_SET_NAME
+    // or an exec'd file with a non-UTF-8 name); the row must still
+    // parse from the ASCII fields after the last ')'.
+    let mut row: Vec<u8> = b"4242 (\xff\xfe daemon) ".to_vec();
+    row.extend_from_slice(
+        b"S 1 4242 4242 0 -1 4194304 100 0 0 0 0 0 0 0 20 0 1 0 987654 ",
+    );
+    row.extend_from_slice(b"0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n");
+    let info =
+        payload::parse_linux_stat(&row).expect("non-UTF-8 comm row parses");
+    assert_eq!(info.ppid, 1);
+    assert_eq!(info.started, 987654);
+    assert!(!info.zombie);
+
+    let mut zombie_row: Vec<u8> = b"4243 (daemon) ".to_vec();
+    zombie_row.extend_from_slice(
+        b"Z 1 4243 4243 0 -1 4194304 100 0 0 0 0 0 0 0 20 0 1 0 555 ",
+    );
+    zombie_row.extend_from_slice(b"0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n");
+    let info =
+        payload::parse_linux_stat(&zombie_row).expect("zombie row parses");
+    assert_eq!(info.started, 555);
+    assert!(info.zombie);
 }
