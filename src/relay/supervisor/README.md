@@ -22,33 +22,32 @@ from adapter declarations.
 ## What gets spawned
 
 Exactly one thing: the configured adapter executable. The
-operator names it in `AdapterSupervisorConfig::executable` (plus
-`args` and `env`); the supervisor adds the target, profile, and
-executable flags itself and launches the child in its own
-process group with piped stdio. The `profile` selects which wire
-shape the child speaks: `generic` or `acp`.
+operator names it per coder in `[coders.<id>.adapter]`
+(`executable`, an absolute path, plus the closed `profile`); the
+transports dispatcher's `build_supervisor_config` maps the
+member to an `AdapterSupervisorConfig` (ACP and Pty lanes own
+their mapping bodies — the shapes here are provisional stubs
+following their documented argv contracts). The supervisor adds
+the target, profile, and executable flags itself and launches
+the child in its own process group with piped stdio. The
+`profile` selects which wire shape the child speaks: `generic`
+(the tmux/pty deployment dialect) or `acp`.
 
-No production transport constructs a supervisor config today —
-the supervisor is exercised by tests, not by live traffic. In
-particular:
+When a coder carries an adapter identity, the delivery worker
+hosts a supervised generation for its targets: launch and bind
+at worker generation build, fence-gated retire/admit across
+replacements on one supervisor instance (one resume store),
+retire at worker stop. Launch/bind failures surface through the
+worker's construction-failure path as typed errors. Delivery
+traffic itself still rides the in-process transports until the
+supervisor-pipe traffic follow-on lands.
 
-- The only wire-adapter binary in the repo is the reference
-  `agentmux-adapter`: scripted TOML-fixture turns over stdio for
-  the frozen wire. Nothing in the relay launches it in
-  production; tests point the supervisor at it (or at fixture
-  scripts) to prove the fencing.
-- `agentmux-poc-acp` is a standalone ACP TUI driver, not a wire
-  adapter. The relay never spawns it.
-- `agentmux-poc-pty` is a libghostty-vt smoke POC for operators.
-  The relay never spawns it either; it builds its own
-  `PtyTransport` per target.
-- There is no tmux adapter binary. tmux is hosting, not an
-  adapter.
-
-Real per-transport adapter executables — the binaries each
-transport will actually supervise in production — are
-follow-on work: config schema, selection, and deployment are
-not decided here.
+The adapter binaries themselves are separate lane deliverables:
+`agentmux-adapter-acp` (ACP lane) and `agentmux-adapter-pty` /
+`agentmux-adapter-tmux` (Pty lane). The reference
+`agentmux-adapter` remains the non-shipped test oracle. The
+`agentmux-poc-acp` / `agentmux-poc-pty` binaries are standalone
+drivers/POCs and are never spawned by the relay.
 
 ## Lifecycle
 
@@ -77,16 +76,32 @@ the `Retired → Starting` transition.
 
 ## Cessation predicate
 
-Positive requires all four, observed by the owner:
+Positive requires all four, observed by the owner. For
+may-daemonize deployments (tmux/pty mappings set
+`payload_sweep_required`) those four are never sufficient: a
+payload that setsids out of the group and sheds every
+inherited fd satisfies them while alive, no group signal can
+reach it, and a ppid sweep can never prove the full effect
+set (a helper may have launched a payload and exited between
+scans). Those deployments capture the ppid-chain candidate
+set before the first fence signal, SIGKILL live candidates by
+direct pid (identity pinned through the signal) as cleanup
+evidence, and always resolve the downgrade (FailedStop,
+unswept set recorded on the retire proof) — certification
+waits on owner-held containment through reparenting.
+Enumeration failure downgrades permanently; unreachable never
+counts as ceased:
 
 1. Direct child exited (reaper error latches uncertain — it is
    never treated as pending).
 2. Protocol stdout reached EOF (no tracked write end open).
 3. Containment pipe reached EOF (an extra inherited write end
    every descendant holds unknowingly; only a deliberate
-   close-everything escapee drops it — and that escapee is then
-   invisible, the accepted residual).
+   close-everything escapee drops it — for sweep-required
+   deployments the sweep still runs as cleanup evidence, but
+   the verdict downgrades regardless).
 4. The process group is empty (null-signal check).
+5. Payload sweep quiet (sweep-required deployments only).
 
 Any uncertain observation (read error, unmappable group state,
 reaper error, or missing containment) latches per-handle: that
@@ -163,7 +178,7 @@ What the supervisor guards against, and what it deliberately does not:
 | Handshake vs. publication resume mismatch | Certain eventually | Single staged source used for both | Yes — was a real divergence |
 | Spawn refusal wedging the slot | Certain (bad deploys) | Rollback to `Idle` / `Retired` (known absence, nothing to fence) | Yes — small |
 | Uncertain teardown (signal outcome unknown, read error) | Rare | Uncertainty latch + `FailedStop` + handle return for recovery | Yes — defensive, contained |
-| Deliberate detach (close-all-fds + leave the group) | Deliberate subversion only; indistinguishable from exit by any pipe/group observation | **Not enforced.** Prohibited adapter-side (see below); runtime fails closed on everything it *can* observe | No — prevention was built (seccomp) and removed as over-engineering; see history note |
+| Deliberate detach (close-all-fds + leave the group) | Deliberate subversion only; indistinguishable from exit by pipe/group observation alone | For may-daemonize deployments the payload sweep (pre-signal capture, direct-pid kill) plus downgrade-on-unenumerable fails closed; cooperative deployments rely on the adapter contract prohibition | Sweep surfaces the collateral (daemonizing payloads are normal for tmux/pty, not subversion); prevention (seccomp) was built and removed as over-engineering; see history note |
 | x86-32 ABI confusion, arch-specific filter bugs | Only exists with a syscall filter | None (no filter) | N/A |
 | Effects delegated outside the OS process set (files, external RPCs, third-party work still running) | Normal operation | Outcome machinery (single-commit authority, superseded rejection, unknown outcomes), never the replacement gate | Documented as out of scope for the gate |
 
@@ -180,7 +195,7 @@ does not retract completed external effects.
 | Fds the adapter opens itself, held by live processes | Supervisor, via the holder process | Group check covers the holder |
 | Completed external effects (files, sent RPCs) | Application / outcome layer | No retraction; idempotent resume, unknown outcomes |
 | Accepted-elsewhere work still running at replacement time | Application / outcome layer + adapter contract | Superseded-generation rejection of late results; prohibition below |
-| Deliberately breaching adapter (full detach: close-all + leave group) | Out of scope | NOT detected at the gate — classified as contract breach, never certified safe; accepted residual |
+| Deliberately breaching adapter (full detach: close-all + leave group) | Out of scope for cooperative deployments; supervisor-owned sweep for may-daemonize deployments | Cooperative: classified as contract breach, never certified safe. Sweep-required: captured pre-signal and killed by direct pid, or downgraded (FailedStop + unswept set recorded) when enumeration cannot prove the set |
 
 ## Trust boundary
 
@@ -191,9 +206,15 @@ a tracked write end is not signaled — it blocks certification via
 the missing EOF instead, and the slot stays failed/stopped for
 owner recovery, which succeeds when the holder exits or is
 reaped out-of-band by the operator. A fully detached escapee
-(closed every tracked write end AND left the group) is invisible
-to the predicate: this is the accepted undetectable residual. It
-is classified as contract breach — never as certified safe
+(closed every tracked write end AND left the group) defeats the
+four conjuncts by construction; for may-daemonize deployments
+the payload sweep runs as cleanup evidence and the fence
+downgrades (FailedStop plus the unswept set) instead of ever
+certifying Positive on ppid evidence alone — a helper may have
+launched a payload and exited between scans, reparenting it
+beyond any later walk, so sweep quiet can never prove the full
+effect set. It is classified as contract breach
+when the deployment is cooperative — never as certified safe
 replacement, and never as a tested runtime observation. Spawn
 refuses when the containment pipe cannot be installed. Not
 covered: effects already delegated outside the OS process set are
@@ -239,10 +260,13 @@ so adapters must be written to die cleanly:
   descendant that keeps a tracked write end open wedges your
   target failed/stopped (the EOF stays missing) until it exits —
   that wedge is the supervisor working as designed. A full
-  detach (close everything AND leave the group) is worse: the
-  supervisor cannot see it at all, and any certification that
-  follows is a contract breach, not proof your old generation
-  stopped.
+  detach (close everything AND leave the group) is worse: on
+  cooperative deployments the supervisor cannot see it at all,
+  and any certification that follows is a contract breach, not
+  proof your old generation stopped. On may-daemonize
+  deployments (tmux/pty) the supervisor instead sweeps captured
+  payloads by direct pid before certifying, and downgrades to
+  failed/stopped when it cannot enumerate them.
 - Clean up your resources on every exit path: close what you
   opened, reap what you spawned. Leaked descendants block
   replacement until they exit — the supervisor will kill the

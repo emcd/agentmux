@@ -13,6 +13,8 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 use super::config::AdapterSupervisorConfig;
 use super::failures::{TransportFailure, classify_spawn_error};
+
+pub(crate) mod payload;
 /// Fixed fd number for the containment pipe write end inside the
 /// child. Chosen above stdio and well below anything a normal
 /// adapter uses: descendants inherit it unknowingly, so only a
@@ -312,6 +314,43 @@ pub struct SupervisedProcess {
     /// issue — even though the certification flag is clear.
     /// Fail closed as uncertain instead.
     reaper_error_seen: bool,
+    /// Whether Positive cessation requires the payload sweep
+    /// (copied from the launch config). The sweep exists for
+    /// deployments whose payloads may daemonize out of the
+    /// group while shedding every inherited fd; cooperative
+    /// deployments never pay its cost.
+    payload_sweep_required: bool,
+    /// Candidate payload identities captured before the first
+    /// fence signal. Enumeration after the signal would be
+    /// blind: a dying intermediate reparents its daemon to
+    /// init, and a ppid walk from the root no longer reaches it.
+    captured_payloads: Option<Vec<payload::PayloadId>>,
+    /// Set when payload enumeration is unavailable or fails:
+    /// certification is withheld for this handle's lifetime
+    /// (the downgrade path — FailedStop, never Positive).
+    payload_enumeration_failed: bool,
+    /// Set once a sweep pass finds zero live candidates and
+    /// zero new discoveries. Only ever consulted when the sweep
+    /// is required, and re-verified at the certification poll.
+    payload_sweep_verified: bool,
+    /// The child root's identity as captured pre-signal (pid +
+    /// start marker). Rescans root their walks at identities,
+    /// never raw pids: after reap, a raw root pid could name a
+    /// reused unrelated process.
+    root_payload: Option<payload::PayloadId>,
+    /// Anchor of the current quiet window: set by the first
+    /// conjunct-holding quiet pass, cleared by any live/new
+    /// discovery. Verification requires a confirming quiet pass
+    /// at least PAYLOAD_QUIET_WINDOW after this anchor.
+    payload_quiet_since: Option<std::time::Instant>,
+    /// No new sweep proof may complete after this instant
+    /// (teardown sets it to start+bound at entry).
+    proof_deadline: Option<std::time::Instant>,
+    /// Test-only seam mirroring the signal probe's role: forces
+    /// enumeration failure so the downgrade path is testable on
+    /// platforms where enumeration works.
+    #[cfg(test)]
+    force_payload_enumeration_failure: bool,
     /// Test-only signal seam: when present, `terminate`/`kill`
     /// record (pgid, signal) here instead of issuing killpg, and
     /// report a canned `Signaled`. Lets ordering tests prove no
@@ -420,6 +459,15 @@ impl SupervisedProcess {
                     signaling_revoked: false,
                     reaped: false,
                     reaper_error_seen: false,
+                    payload_sweep_required: config.payload_sweep_required,
+                    captured_payloads: None,
+                    payload_enumeration_failed: false,
+                    payload_sweep_verified: false,
+                    root_payload: None,
+                    payload_quiet_since: None,
+                    proof_deadline: None,
+                    #[cfg(test)]
+                    force_payload_enumeration_failure: false,
                     #[cfg(test)]
                     signal_probe: None,
                     #[cfg(unix)]
@@ -486,6 +534,11 @@ impl SupervisedProcess {
                 "reaper error: PID custody lost".to_string(),
             );
         }
+        // Capture the payload candidate set before any fence
+        // signal issues: after the group signal, a dying
+        // intermediate reparents its daemon to init and a
+        // ppid walk can no longer reach it.
+        self.capture_payloads();
         if self.terminating {
             return SignalOutcome::Signaled;
         }
@@ -508,6 +561,7 @@ impl SupervisedProcess {
                 "reaper error: PID custody lost".to_string(),
             );
         }
+        self.capture_payloads();
         self.terminating = true;
         self.emit_signal(libc::SIGKILL)
     }

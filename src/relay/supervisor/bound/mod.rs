@@ -14,6 +14,7 @@ use super::fence::AdapterFence;
 use super::generation::InstanceId;
 use super::pipe::{PipeReader, ReadError, write_frame_bounded};
 use super::process::SupervisedProcess;
+use super::process::payload::PayloadSweepOutcome;
 use crate::transports::GenerationFence as _;
 
 /// A bound adapter generation: the child, its open pipes, and its
@@ -84,6 +85,11 @@ impl BoundAdapter {
         let containment = process.take_containment().map(|file| {
             PipeReader::new(file).expect("containment nonblocking")
         });
+        // Earliest capture: pin whatever payload tree exists at
+        // bind time so a chain broken later (leader/intermediate
+        // exits before any fence) still retains its candidates.
+        // No-op unless the deployment requires the sweep.
+        process.capture_payloads();
         let inner = Arc::new(Mutex::new(AdapterInner {
             process,
             stdin,
@@ -162,6 +168,12 @@ impl BoundAdapter {
 
     /// Cooperative stop request for this generation.
     pub fn fence_generation(&mut self) {
+        // Capture precedes any signal on every fence path: the
+        // trait route marks here before its TERM, so the payload
+        // candidate set is pinned while the chain is intact.
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.process.capture_payloads();
+        }
         self.fence.fence_generation();
     }
 
@@ -182,6 +194,7 @@ impl BoundAdapter {
                 if guard.cessation_certified {
                     return super::process::SignalOutcome::AlreadyGone;
                 }
+                guard.process.capture_payloads();
                 guard.process.terminate()
             },
             Err(_) => super::process::SignalOutcome::Uncertain(
@@ -199,6 +212,7 @@ impl BoundAdapter {
                 if guard.cessation_certified {
                     super::process::SignalOutcome::AlreadyGone
                 } else {
+                    guard.process.capture_payloads();
                     guard.process.kill()
                 }
             },
@@ -214,6 +228,43 @@ impl BoundAdapter {
     /// closure. A direct-child exit alone never certifies.
     pub fn generation_ceased(&self) -> bool {
         self.fence.generation_ceased()
+    }
+
+    /// One payload-sweep pass (see
+    /// [`SupervisedProcess::sweep_payloads_once`]): rescans,
+    /// unions new discoveries, and SIGKILLs live candidates by
+    /// direct pid. Teardown drives this on its poll cadence;
+    /// the observe path re-verifies at the certification poll.
+    pub(crate) fn sweep_payloads_once(&self) -> PayloadSweepOutcome {
+        match self.inner.lock() {
+            Ok(mut guard) => guard.process.sweep_payloads_once(false),
+            Err(_) => PayloadSweepOutcome::Failed,
+        }
+    }
+
+    /// Whether the sweep has verified its known candidate set
+    /// quiet (cleanup evidence only — never certification for
+    /// sweep-required deployments, whose verdict is always the
+    /// downgrade). Teardown uses it to stop early once cleanup
+    /// is proven and further polling cannot change the verdict.
+    pub(crate) fn sweep_known_clean(&self) -> bool {
+        match self.inner.lock() {
+            Ok(guard) => {
+                guard.process.payload_sweep_required()
+                    && guard.process.payload_sweep_verified()
+            },
+            Err(_) => false,
+        }
+    }
+
+    /// Captured payloads still live (the unswept set a downgrade
+    /// names): empty when no sweep is required, when the sweep
+    /// verified quiet, or when nothing live is captured.
+    pub fn unswept_payload_pids(&self) -> Vec<u32> {
+        match self.inner.lock() {
+            Ok(guard) => guard.process.live_payload_pids(),
+            Err(_) => Vec::new(),
+        }
     }
 
     pub fn has_exited(&self) -> Option<bool> {
@@ -367,12 +418,18 @@ impl BoundAdapter {
     /// Certification still requires the full predicate on every
     /// poll; the bound expiry alone returns false.
     pub fn teardown(&mut self, bound: Duration) -> bool {
+        let start = Instant::now();
         {
             let mut guard = self.inner.lock().expect("adapter poisoned");
+            // No new sweep proof may complete after start+bound.
+            guard.process.set_proof_deadline(start + bound);
+            // Capture the payload candidate set before any fence
+            // signal: afterwards a dying intermediate reparents
+            // its daemon to init and the ppid walk goes blind.
+            guard.process.capture_payloads();
             guard.stdin.take();
         }
         self.terminate();
-        let start = Instant::now();
         let half = bound / 2;
         let mut escalated = false;
         while start.elapsed() < bound {
@@ -415,6 +472,22 @@ impl BoundAdapter {
                 if !self.generation_ceased() {
                     self.kill();
                 }
+            }
+            // Payload sweep pass: kills escaped candidates the
+            // group signal cannot reach, on this same poll
+            // cadence, so a daemon holding no conjunct hostage
+            // still dies inside the bound. NotRequired and
+            // Failed are both no-ops here (the gate below and
+            // bound expiry carry the verdict).
+            let _ = self.sweep_payloads_once();
+            // Sweep-required verdicts are always the downgrade:
+            // once known candidates are proven cleaned up,
+            // further polling cannot change the verdict, so stop
+            // instead of burning the whole bound.
+            if self.sweep_known_clean() {
+                let _ =
+                    self.inner.lock().map(|mut guard| guard.process.wait());
+                return false;
             }
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -478,12 +551,30 @@ impl Drop for BoundAdapter {
 /// detach prohibited adapter-side (see the supervisor README
 /// author guide). Containment is mandatory for positive: a missing
 /// read end (failed install — spawn already refuses it) latches
-/// uncertain and the slot stays failed/stopped. Uncertain observations
+/// uncertain and the slot stays failed/stopped. For
+/// may-daemonize deployments the four conjuncts can all hold
+/// while an escaped payload lives (it shed every fd and left
+/// the group), and a ppid sweep can never prove the full
+/// effect set — a helper may have launched a payload and
+/// exited between scans, reparenting it beyond any later
+/// walk. Those deployments therefore never certify Positive
+/// on sweep evidence: the sweep (pre-signal capture,
+/// direct-pid kills) runs as cleanup evidence and the verdict
+/// is the downgrade. Uncertain observations
 /// latch: once `uncertain_seen`, this handle never certifies — a
 /// later clean poll cannot talk a poisoned observation into proof,
 /// and the slot stays failed/stopped for owner recovery instead.
 fn observe_cessation(inner: &mut AdapterInner) -> bool {
     if inner.uncertain_seen {
+        return false;
+    }
+    // Payload enumeration failure is uncertainty, not pending:
+    // a sweep that cannot enumerate cannot prove its candidate
+    // set empty, so this handle downgrades permanently (the
+    // slot fails stopped; recovery is operator cleanup plus
+    // supervisor restart).
+    if inner.process.payload_enumeration_failed() {
+        inner.uncertain_seen = true;
         return false;
     }
     // A reaper error is uncertainty, not pending: latch it. Only
@@ -534,6 +625,27 @@ fn observe_cessation(inner: &mut AdapterInner) -> bool {
         && inner.eof_seen
         && inner.containment_eof_seen
         && group_empty == Some(true);
+    if certified && inner.process.payload_sweep_required() {
+        // The four conjuncts are necessary, not sufficient, for
+        // a may-daemonize deployment: an escaped payload that
+        // shed every fd satisfies all four while alive. The
+        // sweep runs here as cleanup evidence (known candidates
+        // killed, quiet window measured), but ppid custody can
+        // never prove the full effect set — a helper may have
+        // launched and exited between scans, reparenting its
+        // payload beyond any later walk. Sweep-required fences
+        // therefore never certify Positive: enumeration failure
+        // latches uncertain (downgrade); every other outcome
+        // also withholds proof. Certification for these
+        // deployments waits on owner-held containment through
+        // reparenting (activation gate), not on sweep quiet.
+        if let PayloadSweepOutcome::Failed =
+            inner.process.sweep_payloads_once(true)
+        {
+            inner.uncertain_seen = true;
+        }
+        return false;
+    }
     if certified {
         // The group is proven empty: no owned signal target
         // remains. Latch the handle and revoke PID signaling so a

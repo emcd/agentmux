@@ -130,7 +130,9 @@ pub enum BindRefusal {
 
 /// Proof that a generation retired under this owner: the exact
 /// predecessor, the verdict the owner's own observation produced,
-/// and the instance that owns both. Fields are private —
+/// the instance that owns both, and any payloads still unswept
+/// at verdict time (non-empty only on a negative verdict for a
+/// may-daemonize deployment). Fields are private —
 /// [`retire`](Supervisor::retire) is the only constructor — and
 /// the slot transition it names is consumed atomically by
 /// [`admit_replacement`](Supervisor::admit_replacement): no Clone,
@@ -140,6 +142,7 @@ pub struct RetiredAdapter {
     target_generation: (String, u64),
     verdict: FenceVerdict,
     instance: String,
+    unswept_payloads: Vec<u32>,
 }
 
 impl RetiredAdapter {
@@ -153,6 +156,13 @@ impl RetiredAdapter {
 
     pub fn verdict(&self) -> FenceVerdict {
         self.verdict
+    }
+
+    /// Payload pids still live and unswept at verdict time. Empty
+    /// on every Positive verdict and on negatives that left
+    /// nothing captured behind.
+    pub fn unswept_payloads(&self) -> &[u32] {
+        &self.unswept_payloads
     }
 }
 
@@ -389,6 +399,7 @@ impl Supervisor {
             target_generation: (target, generation),
             verdict,
             instance: self.instance.as_str().to_string(),
+            unswept_payloads: bound.unswept_payload_pids(),
         })
     }
 
@@ -699,6 +710,7 @@ mod tests {
             target_generation: ("alpha".to_string(), 1),
             verdict: FenceVerdict::Negative,
             instance: "rt-foreign".to_string(),
+            unswept_payloads: Vec::new(),
         };
         match supervisor.admit_replacement(&forged) {
             Err(BindRefusal::Refused(failure)) => {
@@ -726,6 +738,7 @@ mod tests {
             target_generation: ("alpha".to_string(), 1),
             verdict: FenceVerdict::Positive,
             instance: supervisor.instance.as_str().to_string(),
+            unswept_payloads: Vec::new(),
         };
         match supervisor.admit_replacement(&stale) {
             Err(BindRefusal::Refused(failure)) => {
@@ -755,6 +768,7 @@ mod tests {
             target_generation: ("alpha".to_string(), 1),
             verdict: FenceVerdict::Positive,
             instance: supervisor.instance.as_str().to_string(),
+            unswept_payloads: Vec::new(),
         };
         match supervisor.admit_replacement(&proof) {
             Err(BindRefusal::Refused(failure)) => {

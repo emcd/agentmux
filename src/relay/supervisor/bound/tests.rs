@@ -819,3 +819,6 @@ fn trait_route_parks_without_owner_reap() {
     );
     assert!(bound.generation_ceased(), "certification latches");
 }
+
+#[cfg(unix)]
+mod sweep;
