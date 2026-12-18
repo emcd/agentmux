@@ -58,6 +58,14 @@ pub struct AdapterSupervisorConfig {
     pub target_session: String,
     /// Adapter profile the child speaks.
     pub profile: AdapterProfile,
+    /// Whether Positive cessation additionally requires the
+    /// payload sweep. Set for deployments whose payloads may
+    /// daemonize out of the process group while shedding every
+    /// inherited fd (tmux/pty transports): group signals cannot
+    /// reach a pre-escaped payload, so the four conjuncts alone
+    /// could certify a false Positive. Cooperative deployments
+    /// leave this unset and keep the four-conjunct rule.
+    pub payload_sweep_required: bool,
     /// Handshake deadline, ms. Contract: 1000..=120000, default 30000.
     pub handshake_timeout_ms: u64,
     /// Liveness expiry, ms. Contract: 5000..=600000, default 60000.
@@ -103,6 +111,7 @@ impl AdapterSupervisorConfig {
             env: Vec::new(),
             target_session: target_session.into(),
             profile,
+            payload_sweep_required: false,
             handshake_timeout_ms: 30_000,
             peer_liveness_timeout_ms: 60_000,
             watchdog_margin_ms: 1_000,

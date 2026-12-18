@@ -14,6 +14,7 @@ use super::fence::AdapterFence;
 use super::generation::InstanceId;
 use super::pipe::{PipeReader, ReadError, write_frame_bounded};
 use super::process::SupervisedProcess;
+use super::process::payload::PayloadSweepOutcome;
 use crate::transports::GenerationFence as _;
 
 /// A bound adapter generation: the child, its open pipes, and its
@@ -216,6 +217,28 @@ impl BoundAdapter {
         self.fence.generation_ceased()
     }
 
+    /// One payload-sweep pass (see
+    /// [`SupervisedProcess::sweep_payloads_once`]): rescans,
+    /// unions new discoveries, and SIGKILLs live candidates by
+    /// direct pid. Teardown drives this on its poll cadence;
+    /// the observe path re-verifies at the certification poll.
+    pub(crate) fn sweep_payloads_once(&self) -> PayloadSweepOutcome {
+        match self.inner.lock() {
+            Ok(mut guard) => guard.process.sweep_payloads_once(),
+            Err(_) => PayloadSweepOutcome::Failed,
+        }
+    }
+
+    /// Captured payloads still live (the unswept set a downgrade
+    /// names): empty when no sweep is required, when the sweep
+    /// verified quiet, or when nothing live is captured.
+    pub fn unswept_payload_pids(&self) -> Vec<u32> {
+        match self.inner.lock() {
+            Ok(guard) => guard.process.live_payload_pids(),
+            Err(_) => Vec::new(),
+        }
+    }
+
     pub fn has_exited(&self) -> Option<bool> {
         self.inner
             .lock()
@@ -369,6 +392,10 @@ impl BoundAdapter {
     pub fn teardown(&mut self, bound: Duration) -> bool {
         {
             let mut guard = self.inner.lock().expect("adapter poisoned");
+            // Capture the payload candidate set before any fence
+            // signal: afterwards a dying intermediate reparents
+            // its daemon to init and the ppid walk goes blind.
+            guard.process.capture_payloads();
             guard.stdin.take();
         }
         self.terminate();
@@ -416,6 +443,13 @@ impl BoundAdapter {
                     self.kill();
                 }
             }
+            // Payload sweep pass: kills escaped candidates the
+            // group signal cannot reach, on this same poll
+            // cadence, so a daemon holding no conjunct hostage
+            // still dies inside the bound. NotRequired and
+            // Failed are both no-ops here (the gate below and
+            // bound expiry carry the verdict).
+            let _ = self.sweep_payloads_once();
             std::thread::sleep(Duration::from_millis(10));
         }
         let mut guard = self.inner.lock().expect("adapter poisoned");
@@ -478,12 +512,27 @@ impl Drop for BoundAdapter {
 /// detach prohibited adapter-side (see the supervisor README
 /// author guide). Containment is mandatory for positive: a missing
 /// read end (failed install — spawn already refuses it) latches
-/// uncertain and the slot stays failed/stopped. Uncertain observations
+/// uncertain and the slot stays failed/stopped. For
+/// may-daemonize deployments the predicate gains a fifth conjunct:
+/// a payload sweep that captured candidates before the first
+/// signal, SIGKILLed every live one by direct pid, and verified
+/// a quiet rescan — group signals cannot reach a pre-escaped
+/// payload, so the four conjuncts alone could certify while one
+/// lives. Uncertain observations
 /// latch: once `uncertain_seen`, this handle never certifies — a
 /// later clean poll cannot talk a poisoned observation into proof,
 /// and the slot stays failed/stopped for owner recovery instead.
 fn observe_cessation(inner: &mut AdapterInner) -> bool {
     if inner.uncertain_seen {
+        return false;
+    }
+    // Payload enumeration failure is uncertainty, not pending:
+    // a sweep that cannot enumerate cannot prove its candidate
+    // set empty, so this handle downgrades permanently (the
+    // slot fails stopped; recovery is operator cleanup plus
+    // supervisor restart).
+    if inner.process.payload_enumeration_failed() {
+        inner.uncertain_seen = true;
         return false;
     }
     // A reaper error is uncertainty, not pending: latch it. Only
@@ -534,6 +583,23 @@ fn observe_cessation(inner: &mut AdapterInner) -> bool {
         && inner.eof_seen
         && inner.containment_eof_seen
         && group_empty == Some(true);
+    if certified && inner.process.payload_sweep_required() {
+        // The four conjuncts are necessary, not sufficient, for
+        // a may-daemonize deployment: an escaped payload that
+        // shed every fd satisfies all four while alive. One
+        // fresh sweep pass at this poll is the fifth conjunct —
+        // quiet (zero live, zero new) certifies; pending blocks
+        // without latching; enumeration failure downgrades.
+        match inner.process.sweep_payloads_once() {
+            PayloadSweepOutcome::Quiet | PayloadSweepOutcome::NotRequired => {
+            },
+            PayloadSweepOutcome::Pending => return false,
+            PayloadSweepOutcome::Failed => {
+                inner.uncertain_seen = true;
+                return false;
+            },
+        }
+    }
     if certified {
         // The group is proven empty: no owned signal target
         // remains. Latch the handle and revoke PID signaling so a

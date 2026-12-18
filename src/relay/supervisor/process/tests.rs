@@ -470,3 +470,190 @@ fn child_open_validates_identity_without_forking() {
     drop(setup);
     assert!(!dir.exists(), "teardown leaves no rendezvous behind");
 }
+
+/// Writes the daemon-tree fixture: a leader script that stays
+/// alive waiting on an intermediate shell, which backgrounds a
+/// setsid'd daemon (`sleep`) that closes stdout/stderr. Receipt
+/// files land in `dir` (named by the `PAYLOAD_DIR` env var):
+/// `intermediate.pid` and `daemon.pid`. Returns the leader
+/// script path.
+#[cfg(unix)]
+fn daemon_tree(dir: &std::path::Path) -> std::path::PathBuf {
+    let intermediate = dir.join("intermediate.sh");
+    std::fs::write(
+        &intermediate,
+        "#!/bin/sh\nsetsid sh -c 'echo $$ > \"$PAYLOAD_DIR/daemon.pid\"; exec sleep 30' >&- 2>/dev/null &\nwait\n",
+    )
+    .expect("intermediate script writes");
+    let leader = dir.join("leader.sh");
+    std::fs::write(
+        &leader,
+        "#!/bin/sh\nsh \"$PAYLOAD_DIR/intermediate.sh\" &\necho $! > \"$PAYLOAD_DIR/intermediate.pid\"\nwait\n",
+    )
+    .expect("leader script writes");
+    for path in [&leader, &intermediate] {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut permissions = std::fs::metadata(path)
+                .expect("script exists")
+                .permissions();
+            permissions.set_mode(0o755);
+            std::fs::set_permissions(path, permissions)
+                .expect("script executable");
+        }
+        let _ = path;
+    }
+    leader
+}
+
+/// Waits (bounded) for a pid receipt file and parses it.
+#[cfg(unix)]
+fn wait_pid_file(path: &std::path::Path) -> u32 {
+    for _ in 0..200 {
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        if let Ok(pid) = text.trim().parse::<u32>() {
+            return pid;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    panic!("pid receipt {} never landed", path.display());
+}
+
+/// Whether a pid currently exists (null signal; ESRCH is the
+/// only gone answer).
+#[cfg(unix)]
+fn pid_exists(pid: u32) -> bool {
+    // SAFETY: signal 0 performs no action on the target.
+    let result = unsafe { libc::kill(pid as libc::pid_t, 0) };
+    result == 0
+        || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+}
+
+#[cfg(all(unix, any(target_os = "linux", target_os = "macos")))]
+#[test]
+fn enumeration_finds_descendants_post_order() {
+    let _serial = super::super::GROUP_TEST_SERIALIZER
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let leader = daemon_tree(dir.path());
+    let mut cfg = config();
+    cfg.executable = leader.to_string_lossy().into_owned();
+    cfg.env = vec![(
+        "PAYLOAD_DIR".to_string(),
+        dir.path().to_string_lossy().into_owned(),
+    )];
+    let mut child = SupervisedProcess::spawn(&cfg).expect_launched();
+    let leader_pid = child.id();
+    let daemon_pid = wait_pid_file(&dir.path().join("daemon.pid"));
+    let intermediate_pid = wait_pid_file(&dir.path().join("intermediate.pid"));
+    let found = payload::enumerate_descendants(&[leader_pid])
+        .expect("enumeration available on this platform");
+    let pids: Vec<u32> = found.iter().map(|c| c.pid).collect();
+    assert!(pids.contains(&daemon_pid), "daemon discovered: {pids:?}");
+    assert!(
+        pids.contains(&intermediate_pid),
+        "intermediate discovered: {pids:?}"
+    );
+    let daemon_at = pids
+        .iter()
+        .position(|pid| *pid == daemon_pid)
+        .expect("found");
+    let intermediate_at = pids
+        .iter()
+        .position(|pid| *pid == intermediate_pid)
+        .expect("found");
+    assert!(
+        daemon_at < intermediate_at,
+        "post-order: daemon before its parent: {pids:?}"
+    );
+    let daemon_id = found
+        .iter()
+        .find(|c| c.pid == daemon_pid)
+        .copied()
+        .expect("daemon identity captured");
+    let snapshot = payload::process_snapshot().expect("snapshot reads");
+    assert!(
+        snapshot.payload_alive(&daemon_id),
+        "captured identity is alive with matching start marker"
+    );
+    // Cleanup: sweep-kill the daemon by identity, then reap the
+    // leader through its own group termination.
+    let _ = payload::kill_payload(&daemon_id);
+    child.terminate();
+    let _ = child.wait();
+    for _ in 0..100 {
+        if !pid_exists(daemon_pid) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(!pid_exists(daemon_pid), "daemon cleaned up");
+}
+
+#[cfg(all(unix, any(target_os = "linux", target_os = "macos")))]
+#[test]
+fn post_reap_walk_misses_reparented_daemon() {
+    let _serial = super::super::GROUP_TEST_SERIALIZER
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let leader = daemon_tree(dir.path());
+    let mut cfg = config();
+    cfg.executable = leader.to_string_lossy().into_owned();
+    cfg.env = vec![(
+        "PAYLOAD_DIR".to_string(),
+        dir.path().to_string_lossy().into_owned(),
+    )];
+    let mut child = SupervisedProcess::spawn(&cfg).expect_launched();
+    let leader_pid = child.id();
+    let daemon_pid = wait_pid_file(&dir.path().join("daemon.pid"));
+    let intermediate_pid = wait_pid_file(&dir.path().join("intermediate.pid"));
+    // Pre-signal walk (the fence's capture point) sees the
+    // daemon through its intact parent chain.
+    let before = payload::enumerate_descendants(&[leader_pid])
+        .expect("enumeration available on this platform");
+    assert!(
+        before.iter().any(|c| c.pid == daemon_pid),
+        "pre-signal walk pins the daemon"
+    );
+    // Group TERM kills leader and intermediate; the escaped
+    // daemon reparents to init and survives untouched.
+    child.terminate();
+    let _ = child.wait();
+    for _ in 0..200 {
+        if !pid_exists(intermediate_pid) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    assert!(
+        !pid_exists(intermediate_pid),
+        "intermediate died with the group"
+    );
+    assert!(
+        pid_exists(daemon_pid),
+        "escaped daemon survives the group signal"
+    );
+    // Post-mortem walk from the dead leader is blind: this is
+    // why capture must precede the signal.
+    let after = payload::enumerate_descendants(&[leader_pid])
+        .expect("enumeration available on this platform");
+    assert!(
+        !after.iter().any(|c| c.pid == daemon_pid),
+        "post-mortem walk misses the reparented daemon"
+    );
+    // Cleanup outside the supervisor.
+    // SAFETY: signaling the fixture's own daemon pid.
+    unsafe {
+        libc::kill(daemon_pid as libc::pid_t, libc::SIGKILL);
+    }
+    for _ in 0..100 {
+        if !pid_exists(daemon_pid) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(!pid_exists(daemon_pid), "daemon cleaned up");
+}
