@@ -22,32 +22,40 @@ from adapter declarations.
 ## What gets spawned
 
 Exactly one thing: the configured adapter executable. The
-operator names it per coder in `[coders.<id>.adapter]`
-(`executable`, an absolute path, plus the closed `profile`); the
-transports dispatcher's `build_supervisor_config` maps the
-member to an `AdapterSupervisorConfig` (ACP and Pty lanes own
-their mapping bodies — the shapes here are provisional stubs
-following their documented argv contracts). The supervisor adds
-the target, profile, and executable flags itself and launches
-the child in its own process group with piped stdio. The
-`profile` selects which wire shape the child speaks: `generic`
-(the tmux/pty deployment dialect) or `acp`.
+operator names it through configuration, never inline: an
+execution profile in `profiles/<id>.toml` may name an adapter
+registration in `adapters.toml` (absolute executable, or a
+builtin shipped sibling resolved by install-dir discovery —
+never PATH), and load-time preflight resolves member → profile
+→ registration into one immutable launch record. The transports
+dispatcher's `build_supervisor_config` maps that record to an
+`AdapterSupervisorConfig`: Pty/Tmux compose through the live
+`adapter_backends::launch` builders (the dispatcher then sets
+`payload_sweep_required` itself for both transports), ACP
+through its provisional documented-argv mapping pending the ACP
+lane's authoritative body. The supervisor adds the target and
+executable flags itself and launches the child in its own
+process group with piped stdio. The wire carries no profile
+tag: launch identity comes from the trusted registration.
 
-When a coder carries an adapter identity, the delivery worker
-hosts a supervised generation for its targets: launch and bind
-at worker generation build, fence-gated retire/admit across
-replacements on one supervisor instance (one resume store),
-retire at worker stop. Launch/bind failures surface through the
-worker's construction-failure path as typed errors. Delivery
-traffic itself still rides the in-process transports until the
-supervisor-pipe traffic follow-on lands.
+When a member's profile carries a registration, the delivery
+worker hosts a supervised generation for its targets: launch
+and bind at worker generation build, fence-gated retire/admit
+across replacements on one supervisor instance (one resume
+store), retire at worker stop. Launch/bind failures surface
+through the worker's construction-failure path as typed
+errors. Delivery traffic itself still rides the in-process
+transports until the supervisor-pipe traffic follow-on lands;
+activation (exactly one payload/delivery owner per target) is
+gated with it.
 
-The adapter binaries themselves are separate lane deliverables:
-`agentmux-adapter-acp` (ACP lane) and `agentmux-adapter-pty` /
-`agentmux-adapter-tmux` (Pty lane). The reference
-`agentmux-adapter` remains the non-shipped test oracle. The
-`agentmux-poc-acp` / `agentmux-poc-pty` binaries are standalone
-drivers/POCs and are never spawned by the relay.
+The adapter binaries are separate lane deliverables:
+`agentmux-adapter-pty` / `agentmux-adapter-tmux` (Pty lane,
+landed) and `agentmux-adapter-acp` (ACP lane, pending). The
+reference `agentmux-adapter` remains the non-shipped test
+oracle. The `agentmux-poc-acp` / `agentmux-poc-pty` binaries
+are standalone drivers/POCs and are never spawned by the
+relay.
 
 ## Lifecycle
 

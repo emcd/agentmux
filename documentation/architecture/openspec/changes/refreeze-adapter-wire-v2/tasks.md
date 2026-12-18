@@ -19,5 +19,5 @@
 
 ## 4. Validation + routing
 
-- [ ] 4.1 `openspec validate --all --strict` green; full nextest green on the repacketed stack.
-- [ ] 4.2 Repacket to Tier-1 (wire-touching), then Tier-2 per mandate; merge request only after operator ratification of this re-freeze.
+- [x] 4.1 `openspec validate --all --strict` green; full nextest green on the repacketed stack.
+- [x] 4.2 Repacket to Tier-1 (wire-touching), then Tier-2 per mandate; merge request only after operator ratification of this re-freeze.
