@@ -7,9 +7,9 @@
 
 ## 2. Profiles and registry configuration
 
-- [ ] 2.1 Loader: `profiles/<id>.toml` (filename stem = id) + `adapters.toml` registry (absolute xor builtin sibling resolution, no PATH fallback, uniform shipped-name shadowing policy, protocol-major + argument-key declarations).
-- [ ] 2.2 Preflight resolution member -> profile -> registration into one immutable launch record; typed refusals naming missing names/paths, wrong-slot pairings, and reserved-key overrides; registry/profile inputs in managed-publication inventory.
-- [ ] 2.3 Legacy normalization: `coders.toml`/`member.coder` -> adapter-less profiles (byte-identical drivers); dual-definition rejection; migration tests.
+- [x] 2.1 Loader: `profiles/<id>.toml` (filename stem = id) + `adapters.toml` registry (absolute xor builtin sibling resolution, no PATH fallback, uniform shipped-name shadowing policy, protocol-major + argument-key declarations).
+- [x] 2.2 Preflight resolution member -> profile -> registration into one immutable launch record; typed refusals naming missing names/paths, wrong-slot pairings, and reserved-key overrides; registry/profile inputs in managed-publication inventory.
+- [x] 2.3 Legacy normalization: `coders.toml`/`member.coder` -> adapter-less profiles (byte-identical drivers); dual-definition rejection; migration tests.
 
 ## 3. Activation gate (with pipe-traffic follow-on)
 

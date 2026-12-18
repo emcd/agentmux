@@ -303,6 +303,28 @@ pub struct BundleMember {
     /// these at spawn; inert on non-spawning targets (ACP `http`, ui/pubsub).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub environment: Vec<NameValueEntry>,
+    /// Preflight-resolved supervised launch record when the member's
+    /// profile names an adapter registration; `None` keeps the
+    /// in-process driver path (including every legacy coder by
+    /// normalization).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adapter: Option<AdapterLaunchRecord>,
+}
+
+/// Immutable launch record resolved at load from member → profile →
+/// adapter registration. The executable is the trusted resolved
+/// path (registered absolute path, or the shipped sibling a builtin
+/// name resolved to); arguments are the profile's validated
+/// `[arguments]` entries in declaration order.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct AdapterLaunchRecord {
+    /// Registration name the profile named.
+    pub registration: String,
+    /// Resolved adapter executable, exactly as launched.
+    pub executable: PathBuf,
+    /// Validated adapter-specific arguments from the profile.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub arguments: Vec<NameValueEntry>,
 }
 
 /// Optional prompt-readiness template for one bundle member.

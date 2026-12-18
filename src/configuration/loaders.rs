@@ -115,12 +115,22 @@ pub fn load_bundle_configuration(
         });
     }
 
-    let coders_raw = fs::read_to_string(&coders_path).map_err(|source| {
-        ConfigurationError::io(
-            format!("read {}", coders_path.display()),
-            source,
-        )
-    })?;
+    // `coders.toml` is optional when execution profiles carry the
+    // bundle: legacy coders normalize to adapter-less profiles, so a
+    // profiles-only deployment needs no coders file at all. Absence
+    // is genuine absence only — the effective path exists solely
+    // when a layer supplies the file, and a supplied-but-unreadable
+    // file faults below rather than falling through.
+    let coders_raw = if coders_path.exists() {
+        fs::read_to_string(&coders_path).map_err(|source| {
+            ConfigurationError::io(
+                format!("read {}", coders_path.display()),
+                source,
+            )
+        })?
+    } else {
+        String::new()
+    };
     let bundle_raw = fs::read_to_string(&bundle_path).map_err(|source| {
         ConfigurationError::io(
             format!("read {}", bundle_path.display()),
@@ -128,13 +138,19 @@ pub fn load_bundle_configuration(
         )
     })?;
 
-    let coders_file =
+    let coders_file = if coders_raw.is_empty() {
+        RawCodersFile {
+            format_version: BUNDLE_SCHEMA_VERSION,
+            coders: Vec::new(),
+        }
+    } else {
         toml::from_str::<RawCodersFile>(&coders_raw).map_err(|source| {
             ConfigurationError::InvalidConfiguration {
                 path: coders_path.clone(),
                 message: source.to_string(),
             }
-        })?;
+        })?
+    };
     let bundle_file =
         toml::from_str::<RawBundleFile>(&bundle_raw).map_err(|source| {
             ConfigurationError::InvalidConfiguration {
@@ -384,7 +400,26 @@ fn validate_loaded_configuration(
         bundle_path,
     )?;
 
-    let coders = validate_coders(coders_file.coders, coders_path)?;
+    let mut coders = validate_coders(coders_file.coders, coders_path)?;
+    // Execution profiles merge into the same descriptor map legacy
+    // coders normalize into: coder-less behavior is identical, and
+    // a profile carrying a registration is the only difference. The
+    // same id in both sources refuses inside profile validation.
+    let legacy_ids: HashSet<String> = coders.keys().cloned().collect();
+    let registry =
+        super::profiles::load_adapter_registry(configuration_roots)?;
+    let profiles = super::profiles::validate_profiles(
+        configuration_roots,
+        &registry,
+        &legacy_ids,
+    )?;
+    if coders.is_empty() && profiles.is_empty() {
+        return Err(ConfigurationError::invalid(
+            coders_path,
+            "configuration must define at least one coder or profile",
+        ));
+    }
+    coders.extend(profiles);
     let groups = validate_bundle_groups(&bundle_file.groups, bundle_path)?;
     validate_environment_entries(
         &bundle_file.environment,
@@ -513,14 +548,17 @@ fn validate_loaded_configuration(
         // has already validated that a coder-backed session's coder resolves, so
         // this lookup cannot miss for a coder session; coder-less members simply
         // carry an empty coder layer.
-        let coder_environment = session
+        let referenced_id = session
             .coder
             .as_deref()
+            .or(session.profile.as_deref())
             .map(normalize_field)
-            .filter(|coder_id| !coder_id.is_empty())
-            .and_then(|coder_id| coders.get(coder_id))
+            .filter(|descriptor_id| !descriptor_id.is_empty());
+        let descriptor = referenced_id.and_then(|id| coders.get(id));
+        let coder_environment = descriptor
             .map(|coder| coder.environment.as_slice())
             .unwrap_or_default();
+        let adapter = descriptor.and_then(|coder| coder.adapter.clone());
         let mut environment = merge_environment(
             coder_environment,
             &bundle_file.environment,
@@ -549,6 +587,7 @@ fn validate_loaded_configuration(
             coder_session_id,
             policy_id,
             environment,
+            adapter,
         });
     }
 
@@ -619,13 +658,8 @@ fn validate_coders(
     coders: Vec<RawCoder>,
     coders_path: &Path,
 ) -> Result<HashMap<String, Coder>, ConfigurationError> {
-    if coders.is_empty() {
-        return Err(ConfigurationError::invalid(
-            coders_path,
-            "coders must contain at least one coder",
-        ));
-    }
-
+    // Emptiness is judged by the caller after profiles merge: a
+    // profiles-only deployment legitimately carries no coders.
     let mut unique = HashMap::new();
     for coder in coders {
         let coder_id = normalize_field(coder.id.as_str());
@@ -685,6 +719,9 @@ fn validate_coders(
             Coder {
                 target,
                 environment: coder.environment,
+                // Legacy coders normalize to adapter-less profiles:
+                // normalization never assigns an adapter.
+                adapter: None,
             },
         );
     }

@@ -8,6 +8,7 @@ mod environment;
 mod group;
 mod interpolation;
 mod layers;
+mod profiles;
 mod roots;
 mod session;
 mod tui;

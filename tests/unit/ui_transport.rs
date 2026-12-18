@@ -55,6 +55,7 @@ fn started_transport(
                 coder_session_id: None,
                 policy_id: None,
                 environment: Vec::new(),
+                adapter: None,
             },
             choose: Arc::new(|_| {
                 agentmux::transports::ChoiceMade::Cancelled {

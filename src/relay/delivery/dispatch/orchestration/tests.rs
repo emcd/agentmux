@@ -26,6 +26,7 @@ mod enqueue_fixtures {
             coder_session_id: None,
             policy_id: None,
             environment: Vec::new(),
+            adapter: None,
         }
     }
 }
@@ -297,6 +298,7 @@ mod pty_startup_fixtures {
             coder_session_id: None,
             policy_id: None,
             environment: Vec::new(),
+            adapter: None,
         }
     }
 }

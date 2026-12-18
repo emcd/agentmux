@@ -59,6 +59,7 @@ pub(in crate::configuration) fn build_session_target(
 ) -> Result<(TargetConfiguration, Option<String>), ConfigurationError> {
     let kind = select_session_kind(
         session.coder.is_some(),
+        session.profile.is_some(),
         session.ui.is_some(),
         session.pubsub.is_some(),
         bundle_path,
@@ -68,8 +69,15 @@ pub(in crate::configuration) fn build_session_target(
         SessionKind::Coder => {
             let coder_session_id =
                 normalize_optional(session.coder_session_id.as_deref());
+            let (reference, noun) =
+                match (session.coder.as_deref(), session.profile.as_deref()) {
+                    (Some(reference), None) => (reference, "coder"),
+                    (None, Some(reference)) => (reference, "profile"),
+                    _ => ("", "coder"),
+                };
             let coder = resolve_session_coder(
-                session.coder.as_deref().unwrap_or_default(),
+                reference,
+                noun,
                 coders,
                 bundle_path,
                 session_id,
@@ -175,25 +183,27 @@ fn reject_coder_session_id(
 }
 
 fn resolve_session_coder<'a>(
-    coder: &str,
+    reference: &str,
+    noun: &str,
     coders: &'a HashMap<String, Coder>,
     bundle_path: &Path,
     session_id: &str,
 ) -> Result<&'a Coder, ConfigurationError> {
-    let coder_id = normalize_field(coder);
-    if coder_id.is_empty() {
+    let reference_id = normalize_field(reference);
+    if reference_id.is_empty() {
         return Err(ConfigurationError::invalid(
             bundle_path,
             format!(
-                "session '{session_id}' coder reference must be non-empty"
+                "session '{session_id}' {noun} reference must be non-empty"
             ),
         ));
     }
-    coders.get(coder_id).ok_or_else(|| {
+    coders.get(reference_id).ok_or_else(|| {
         ConfigurationError::invalid(
             bundle_path,
             format!(
-                "session '{session_id}' references unknown coder '{coder_id}'"
+                "session '{session_id}' references unknown {noun} \
+                 '{reference_id}'"
             ),
         )
     })
@@ -212,13 +222,24 @@ enum SessionKind {
 /// neither a coder reference nor a coder-less marker, or more than one.
 fn select_session_kind(
     has_coder: bool,
+    has_profile: bool,
     has_ui: bool,
     has_pubsub: bool,
     path: &Path,
     session_id: &str,
 ) -> Result<SessionKind, ConfigurationError> {
+    if has_coder && has_profile {
+        return Err(ConfigurationError::invalid(
+            path,
+            format!(
+                "session '{session_id}' declares both coder and \
+                 profile references; expected exactly one descriptor \
+                 reference"
+            ),
+        ));
+    }
     let declared = [
-        (has_coder, SessionKind::Coder),
+        (has_coder || has_profile, SessionKind::Coder),
         (has_ui, SessionKind::Ui),
         (has_pubsub, SessionKind::Pubsub),
     ];
@@ -231,15 +252,15 @@ fn select_session_kind(
         [] => Err(ConfigurationError::invalid(
             path,
             format!(
-                "session '{session_id}' must declare a coder reference or exactly one \
+                "session '{session_id}' must declare a coder or profile reference or exactly one \
                  coder-less session-type subtable ([sessions.ui] or [sessions.pubsub])"
             ),
         )),
         _ => Err(ConfigurationError::invalid(
             path,
             format!(
-                "session '{session_id}' declares multiple session types; expected a coder \
-                 reference or exactly one of [sessions.ui] or [sessions.pubsub]"
+                "session '{session_id}' declares multiple session types; expected a coder or \
+                 profile reference or exactly one of [sessions.ui] or [sessions.pubsub]"
             ),
         )),
     }

@@ -5,6 +5,7 @@ mod errors;
 mod fields;
 mod loaders;
 mod paths;
+mod profiles;
 mod raw;
 mod roots;
 mod targets;
@@ -22,19 +23,21 @@ pub use loaders::{
     load_ui_configuration, validated_ui_theme,
 };
 pub use paths::{
-    bundle_configuration_path, bundle_directory_layers,
-    coders_configuration_path, effective_bundle_definitions,
-    effective_configuration_path, policies_configuration_path,
-    relay_configuration_path, supplied_configuration_path,
-    supplied_root_configuration_sources, tui_configuration_path,
-    ui_configuration_path,
+    adapters_configuration_path, bundle_configuration_path,
+    bundle_directory_layers, coders_configuration_path,
+    effective_bundle_definitions, effective_configuration_path,
+    effective_profile_definitions, policies_configuration_path,
+    profile_directory_layers, relay_configuration_path,
+    supplied_configuration_path, supplied_root_configuration_sources,
+    tui_configuration_path, ui_configuration_path,
 };
 pub use roots::{
     ConfigurationRoots, ConfigurationRootsError, LAYER_SEPARATOR,
 };
 pub use types::{
-    AcpChannel, AcpTargetConfiguration, BUNDLE_ENVIRONMENT_VARIABLE,
-    BringUpContext, BundleConfiguration, BundleGroupMembership, BundleMember,
+    AcpChannel, AcpTargetConfiguration, AdapterLaunchRecord,
+    BUNDLE_ENVIRONMENT_VARIABLE, BringUpContext, BundleConfiguration,
+    BundleGroupMembership, BundleMember,
     CONFIGURATION_DIRECTORY_ENVIRONMENT_VARIABLE, ContextValue,
     INHERITED_CONTEXT_VARIABLE_NAMES, LayerRepresentationFault,
     NameValueEntry, PromptReadinessTemplate, PtyTargetConfiguration,
@@ -47,6 +50,8 @@ pub use types::{
 pub(super) const BUNDLE_SCHEMA_VERSION: u32 = 1;
 pub(super) const POLICIES_SCHEMA_VERSION: u32 = 1;
 pub(super) const CODERS_FILE: &str = "coders.toml";
+pub(super) const ADAPTERS_FILE: &str = "adapters.toml";
+pub(super) const PROFILES_DIRECTORY: &str = "profiles";
 pub(super) const BUNDLES_DIRECTORY: &str = "bundles";
 pub(super) const BUNDLE_EXTENSION: &str = "toml";
 pub(super) const USERS_FILE: &str = "users.toml";

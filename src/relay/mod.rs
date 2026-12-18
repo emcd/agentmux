@@ -103,9 +103,9 @@ pub use self::supervisor::{
     AdapterFence, AdapterSupervisorConfig, BindOutcome, BindRefusal,
     BoundAdapter, HandshakeSelection, HelloProposal, InflightBounds,
     LaunchOutcome, LifecycleEvent, PackingDeclaration, RetiredAdapter,
-    SelectedLimits, SignalOutcome, SupervisedProcess, SupervisionPolicy,
-    Supervisor, TransportFailure, Watchdog, classify_spawn_error,
-    evaluate_hello,
+    SUPERVISOR_PROTOCOL_MAJOR, SelectedLimits, SignalOutcome,
+    SupervisedProcess, SupervisionPolicy, Supervisor, TransportFailure,
+    Watchdog, classify_spawn_error, evaluate_hello,
 };
 pub use self::watcher::{BundleWatcher, spawn_bundle_watcher};
 #[doc(hidden)]

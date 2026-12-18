@@ -406,6 +406,7 @@ mod startup_fixtures {
                 coder_session_id: None,
                 policy_id: None,
                 environment: Vec::new(),
+                adapter: None,
             },
             super::super::PtyTargetConfiguration {
                 initial_command: initial_command.to_string(),
@@ -452,6 +453,7 @@ mod startup_fixtures {
                 coder_session_id: None,
                 policy_id: None,
                 environment: Vec::new(),
+                adapter: None,
             },
             choose: Arc::new(|_: ChoiceToMake| ChoiceMade::Cancelled {
                 decided_by: String::new(),
