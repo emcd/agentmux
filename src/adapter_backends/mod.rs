@@ -20,6 +20,7 @@
 //! backends reuse leaf transport helpers (`crate::tmux` pane I/O,
 //! `crate::pty` command tokenization) as ordinary library code.
 
+pub mod launch;
 pub mod supervise;
 pub mod tmux;
 
