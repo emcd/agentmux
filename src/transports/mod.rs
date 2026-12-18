@@ -13,6 +13,7 @@
 
 pub mod contract;
 pub mod diagnostics;
+pub mod supervisor_config;
 pub mod ui;
 
 pub use crate::acp::{AcpDriverServices, AcpTransport, AcpWorkerDriver};
@@ -39,6 +40,7 @@ pub use diagnostics::{
     DIAGNOSTIC_MESSAGE_IDS_MAXIMUM, DeliveryDiagnosticContext,
     emit_delivery_progress,
 };
+pub use supervisor_config::build_supervisor_config;
 pub use ui::{
     UiBroadcastFn, UiBroadcastStatus, UiIncomingMessage, UiOutcomePhase,
     UiPhaseFn, UiTransport, UiTransportServices,
