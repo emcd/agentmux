@@ -85,6 +85,11 @@ impl BoundAdapter {
         let containment = process.take_containment().map(|file| {
             PipeReader::new(file).expect("containment nonblocking")
         });
+        // Earliest capture: pin whatever payload tree exists at
+        // bind time so a chain broken later (leader/intermediate
+        // exits before any fence) still retains its candidates.
+        // No-op unless the deployment requires the sweep.
+        process.capture_payloads();
         let inner = Arc::new(Mutex::new(AdapterInner {
             process,
             stdin,
@@ -163,6 +168,12 @@ impl BoundAdapter {
 
     /// Cooperative stop request for this generation.
     pub fn fence_generation(&mut self) {
+        // Capture precedes any signal on every fence path: the
+        // trait route marks here before its TERM, so the payload
+        // candidate set is pinned while the chain is intact.
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.process.capture_payloads();
+        }
         self.fence.fence_generation();
     }
 
@@ -183,6 +194,7 @@ impl BoundAdapter {
                 if guard.cessation_certified {
                     return super::process::SignalOutcome::AlreadyGone;
                 }
+                guard.process.capture_payloads();
                 guard.process.terminate()
             },
             Err(_) => super::process::SignalOutcome::Uncertain(
@@ -200,6 +212,7 @@ impl BoundAdapter {
                 if guard.cessation_certified {
                     super::process::SignalOutcome::AlreadyGone
                 } else {
+                    guard.process.capture_payloads();
                     guard.process.kill()
                 }
             },
@@ -224,7 +237,7 @@ impl BoundAdapter {
     /// the observe path re-verifies at the certification poll.
     pub(crate) fn sweep_payloads_once(&self) -> PayloadSweepOutcome {
         match self.inner.lock() {
-            Ok(mut guard) => guard.process.sweep_payloads_once(),
+            Ok(mut guard) => guard.process.sweep_payloads_once(false),
             Err(_) => PayloadSweepOutcome::Failed,
         }
     }
@@ -390,8 +403,11 @@ impl BoundAdapter {
     /// Certification still requires the full predicate on every
     /// poll; the bound expiry alone returns false.
     pub fn teardown(&mut self, bound: Duration) -> bool {
+        let start = Instant::now();
         {
             let mut guard = self.inner.lock().expect("adapter poisoned");
+            // No new sweep proof may complete after start+bound.
+            guard.process.set_proof_deadline(start + bound);
             // Capture the payload candidate set before any fence
             // signal: afterwards a dying intermediate reparents
             // its daemon to init and the ppid walk goes blind.
@@ -399,7 +415,6 @@ impl BoundAdapter {
             guard.stdin.take();
         }
         self.terminate();
-        let start = Instant::now();
         let half = bound / 2;
         let mut escalated = false;
         while start.elapsed() < bound {
@@ -590,7 +605,7 @@ fn observe_cessation(inner: &mut AdapterInner) -> bool {
         // fresh sweep pass at this poll is the fifth conjunct —
         // quiet (zero live, zero new) certifies; pending blocks
         // without latching; enumeration failure downgrades.
-        match inner.process.sweep_payloads_once() {
+        match inner.process.sweep_payloads_once(true) {
             PayloadSweepOutcome::Quiet | PayloadSweepOutcome::NotRequired => {
             },
             PayloadSweepOutcome::Pending => return false,

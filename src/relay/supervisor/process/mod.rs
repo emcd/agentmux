@@ -338,9 +338,14 @@ pub struct SupervisedProcess {
     /// never raw pids: after reap, a raw root pid could name a
     /// reused unrelated process.
     root_payload: Option<payload::PayloadId>,
-    /// Consecutive quiet sweep passes. Certification requires
-    /// two: one empty pass cannot establish a quiet window.
-    payload_quiet_passes: u32,
+    /// Anchor of the current quiet window: set by the first
+    /// conjunct-holding quiet pass, cleared by any live/new
+    /// discovery. Verification requires a confirming quiet pass
+    /// at least PAYLOAD_QUIET_WINDOW after this anchor.
+    payload_quiet_since: Option<std::time::Instant>,
+    /// No new sweep proof may complete after this instant
+    /// (teardown sets it to start+bound at entry).
+    proof_deadline: Option<std::time::Instant>,
     /// Test-only seam mirroring the signal probe's role: forces
     /// enumeration failure so the downgrade path is testable on
     /// platforms where enumeration works.
@@ -459,7 +464,8 @@ impl SupervisedProcess {
                     payload_enumeration_failed: false,
                     payload_sweep_verified: false,
                     root_payload: None,
-                    payload_quiet_passes: 0,
+                    payload_quiet_since: None,
+                    proof_deadline: None,
                     #[cfg(test)]
                     force_payload_enumeration_failure: false,
                     #[cfg(test)]

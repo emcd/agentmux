@@ -27,6 +27,11 @@ pub(crate) struct PayloadId {
     pub(crate) started: u64,
 }
 
+/// Elapsed interval a quiet window must span, anchored at the
+/// first conjunct-holding quiet pass.
+pub(crate) const PAYLOAD_QUIET_WINDOW: std::time::Duration =
+    std::time::Duration::from_millis(100);
+
 /// Outcome of one sweep pass over the captured candidate set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PayloadSweepOutcome {
@@ -170,41 +175,42 @@ pub(crate) fn enumerate_descendants(
 
 /// SIGKILLs one captured payload by direct pid — never the group,
 /// so no recycled PGID can be hit and no bystander group member
-/// is signaled. Identity is re-validated immediately before the
-/// signal (fresh single-process lookup; pidfd-pinned on Linux
-/// arches that support it): a gone or reused identity reports
-/// `AlreadyGone` and is never signaled.
-#[cfg(unix)]
+/// is signaled. Identity is pinned before it is verified: on
+/// Linux the pidfd is opened FIRST (it pins the original process
+/// for the fd lifetime), the start marker is then re-validated,
+/// and only then is the signal sent through the pin — a pid
+/// reused in between can never be hit, because the marker check
+/// against the pinned process's /proc row mismatches. Where no
+/// stable identity carrier exists (non-Linux Unix, other Linux
+/// arches, pidfd unavailable), the kill refuses Uncertain:
+/// fail closed, never a numeric kill on a check-to-use gap.
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 pub(crate) fn kill_payload_verified(id: &PayloadId) -> SignalOutcome {
-    match single_payload_info(id.pid) {
-        Err(error) => SignalOutcome::Uncertain(error),
-        Ok(None) => SignalOutcome::AlreadyGone,
-        Ok(Some(info)) if info.started != id.started || info.zombie => {
+    // SAFETY: pidfd_open pins the process identity for the fd
+    // lifetime; ESRCH means the captured process already exited.
+    let fd = unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_open,
+            id.pid as libc::pid_t,
+            0 as libc::c_int,
+        )
+    };
+    if fd < 0 {
+        let error = std::io::Error::last_os_error();
+        return if error.raw_os_error() == Some(libc::ESRCH) {
             SignalOutcome::AlreadyGone
-        },
-        Ok(Some(_)) => kill_payload(id),
-    }
-}
-
-#[cfg(unix)]
-fn kill_payload(id: &PayloadId) -> SignalOutcome {
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ))]
-    {
-        // SAFETY: pidfd_open pins the process identity for the
-        // fd's lifetime; pidfd_send_signal on it can never reach
-        // a reused pid.
-        let fd = unsafe {
-            libc::syscall(
-                libc::SYS_pidfd_open,
-                id.pid as libc::pid_t,
-                0 as libc::c_int,
-            )
+        } else {
+            SignalOutcome::Uncertain(error.to_string())
         };
-        if fd >= 0 {
-            let fd = fd as libc::c_int;
+    }
+    let fd = fd as libc::c_int;
+    let outcome = match single_payload_info(id.pid) {
+        Ok(Some(info)) if info.started == id.started && !info.zombie => {
+            // SAFETY: the pinned process still carries the captured
+            // start marker, so it is the captured process.
             let result = unsafe {
                 libc::syscall(
                     libc::SYS_pidfd_send_signal,
@@ -214,7 +220,7 @@ fn kill_payload(id: &PayloadId) -> SignalOutcome {
                     0 as libc::c_int,
                 )
             };
-            let outcome = if result == 0 {
+            if result == 0 {
                 SignalOutcome::Signaled
             } else {
                 let error = std::io::Error::last_os_error();
@@ -223,33 +229,28 @@ fn kill_payload(id: &PayloadId) -> SignalOutcome {
                 } else {
                     SignalOutcome::Uncertain(error.to_string())
                 }
-            };
-            // SAFETY: fd is an owned pidfd from pidfd_open above.
-            unsafe {
-                libc::close(fd);
             }
-            return outcome;
-        }
-        // pidfd unavailable (old kernel / policy): fall through to
-        // the marker-checked direct kill below.
+        },
+        Ok(_) => SignalOutcome::AlreadyGone,
+        Err(error) => SignalOutcome::Uncertain(error),
+    };
+    // SAFETY: fd is an owned pidfd from pidfd_open above.
+    unsafe {
+        libc::close(fd);
     }
-    // SAFETY: kill on a numeric pid with SIGKILL; the caller has
-    // just re-validated the start marker for this pid.
-    let result = unsafe { libc::kill(id.pid as libc::pid_t, libc::SIGKILL) };
-    if result == 0 {
-        return SignalOutcome::Signaled;
-    }
-    let error = std::io::Error::last_os_error();
-    if error.raw_os_error() == Some(libc::ESRCH) {
-        SignalOutcome::AlreadyGone
-    } else {
-        SignalOutcome::Uncertain(error.to_string())
-    }
+    outcome
 }
 
-#[cfg(not(unix))]
+#[cfg(any(
+    not(target_os = "linux"),
+    not(any(target_arch = "x86_64", target_arch = "aarch64"))
+))]
 pub(crate) fn kill_payload_verified(_id: &PayloadId) -> SignalOutcome {
-    SignalOutcome::Uncertain("process signaling unsupported".to_string())
+    // No stable identity carrier on this platform: a numeric kill
+    // after a marker check still races pid reuse. Fail closed.
+    SignalOutcome::Uncertain(
+        "stable payload identity unavailable on this platform".to_string(),
+    )
 }
 
 /// Fresh single-process facts: `Ok(None)` = gone, `Err` = the
@@ -428,7 +429,7 @@ impl SupervisedProcess {
 
     /// The captured candidate payload pids, in capture
     /// (post-order) sequence; empty until capture happens.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn captured_payload_pids(&self) -> Vec<u32> {
         self.captured_payloads
             .as_deref()
@@ -476,35 +477,71 @@ impl SupervisedProcess {
         false
     }
 
-    /// Captures the payload candidate set before any fence
-    /// signal: ppid-chain descendants of the child, post-order,
-    /// rooted at the child's full identity (pid + start marker)
-    /// as of this snapshot. Idempotent — the first capture wins,
-    /// later rescans only ever union into it (see
-    /// `sweep_payloads_once`). A failed enumeration, or a root
-    /// already gone (reaped before any signal could capture the
-    /// chain), latches the downgrade for this handle.
+    /// Captures (and on later calls, unions into) the payload
+    /// candidate set: ppid-chain descendants of the child,
+    /// post-order, rooted at the child's full identity (pid +
+    /// start marker) as of the first snapshot. First capture
+    /// establishes the root identity and requires it alive — a
+    /// zombie/gone root means the chain may already have been
+    /// lost to reparenting before capture, which fails closed
+    /// (an empty walk proves nothing). Later captures union new
+    /// discoveries into the retained set via the stored root
+    /// identity plus every already-captured candidate as a walk
+    /// root, so a chain broken between captures still retains
+    /// every candidate seen while it was intact.
     pub(crate) fn capture_payloads(&mut self) {
-        if !self.payload_sweep_required
-            || self.captured_payloads.is_some()
-            || self.payload_enumeration_failed
-        {
+        if !self.payload_sweep_required || self.payload_enumeration_failed {
             return;
         }
         if self.enumeration_blocked() {
             self.payload_enumeration_failed = true;
             return;
         }
+        // A transiently incomplete snapshot (process churn mid-
+        // scan) is not a latch: capture retries on the next
+        // call. It never counts as evidence either way — the
+        // candidate set simply is not established yet.
         let Some(snapshot) = process_snapshot() else {
-            self.payload_enumeration_failed = true;
             return;
         };
-        let Some(root) = snapshot.identity_of(self.child.id()) else {
-            self.payload_enumeration_failed = true;
+        if self.root_payload.is_none() {
+            let Some(root) = snapshot.identity_of(self.child.id()) else {
+                self.payload_enumeration_failed = true;
+                return;
+            };
+            if !snapshot.payload_alive(&root) {
+                self.payload_enumeration_failed = true;
+                return;
+            }
+            self.root_payload = Some(root);
+            self.captured_payloads = Some(snapshot.descendants_of(&[root]));
             return;
-        };
-        self.root_payload = Some(root);
-        self.captured_payloads = Some(snapshot.descendants_of(&[root]));
+        }
+        // Union pass: walk from the stored root identity plus
+        // every captured candidate; merge discoveries in,
+        // retaining candidates no longer reachable (dead or
+        // reparented — liveness is re-checked at sweep time).
+        let previous = self.captured_payloads.clone().unwrap_or_default();
+        let mut roots: Vec<PayloadId> = Vec::with_capacity(previous.len() + 1);
+        if let Some(root) = self.root_payload {
+            roots.push(root);
+        }
+        roots.extend(previous.iter().copied());
+        let mut merged = snapshot.descendants_of(&roots);
+        for candidate in &previous {
+            if !merged.contains(candidate) {
+                merged.push(*candidate);
+            }
+        }
+        self.captured_payloads = Some(merged);
+    }
+
+    /// Sets the proof deadline for sweep verification: no new
+    /// quiet-window proof may complete after it (teardown sets
+    /// it at entry to start+bound). A verification already
+    /// completed inside the deadline still certifies.
+    pub(crate) fn set_proof_deadline(&mut self, deadline: std::time::Instant) {
+        self.proof_deadline = Some(deadline);
     }
 
     /// One sweep pass: rescan the process table, union any newly
@@ -512,13 +549,22 @@ impl SupervisedProcess {
     /// and SIGKILL every live candidate by direct pid in capture
     /// (post-order) sequence — leaves before parents, so a kill
     /// lands before its target's children reparent out of
-    /// reach. Each kill re-validates the candidate's identity
-    /// immediately before signaling. Quiet requires two
-    /// consecutive passes with zero live candidates and zero new
-    /// discoveries; anything else stays Pending for the caller's
-    /// next poll, and a pass that finds live/new work after a
-    /// verification revokes that verification.
-    pub(crate) fn sweep_payloads_once(&mut self) -> PayloadSweepOutcome {
+    /// reach. Each kill re-validates identity immediately before
+    /// signaling; an Uncertain kill outcome latches the
+    /// downgrade instead of being discarded.
+    ///
+    /// Quiet verification is anchored to the four-conjunct
+    /// observation: only passes the caller credits (`credit` =
+    /// conjuncts observed holding at this poll) count toward
+    /// the quiet window, an elapsed interval
+    /// (`PAYLOAD_QUIET_WINDOW`) must pass between the first and
+    /// the confirming quiet pass, and no new proof may complete
+    /// after the proof deadline. Kill-only passes (teardown
+    /// loop, before conjuncts hold) never count.
+    pub(crate) fn sweep_payloads_once(
+        &mut self,
+        credit: bool,
+    ) -> PayloadSweepOutcome {
         if !self.payload_sweep_required {
             return PayloadSweepOutcome::NotRequired;
         }
@@ -538,8 +584,14 @@ impl SupervisedProcess {
             return PayloadSweepOutcome::Failed;
         }
         let Some(snapshot) = process_snapshot() else {
-            self.payload_enumeration_failed = true;
-            return PayloadSweepOutcome::Failed;
+            // Incomplete evidence never counts toward quiet and
+            // breaks any window in progress, but a transient
+            // scan failure retries on the next poll; only the
+            // teardown bound (or a deterministic failure above)
+            // downgrades.
+            self.payload_quiet_since = None;
+            self.payload_sweep_verified = false;
+            return PayloadSweepOutcome::Pending;
         };
         let mut roots: Vec<PayloadId> = Vec::with_capacity(previous.len() + 1);
         if let Some(root) = self.root_payload {
@@ -557,22 +609,48 @@ impl SupervisedProcess {
         for candidate in &merged {
             if snapshot.payload_alive(candidate) {
                 live += 1;
-                let _ = kill_payload_verified(candidate);
+                if let SignalOutcome::Uncertain(_) =
+                    kill_payload_verified(candidate)
+                {
+                    self.payload_enumeration_failed = true;
+                    self.payload_sweep_verified = false;
+                    self.payload_quiet_since = None;
+                    self.captured_payloads = Some(merged);
+                    return PayloadSweepOutcome::Failed;
+                }
             }
         }
         self.captured_payloads = Some(merged);
-        if live == 0 && !discovered_new {
-            self.payload_quiet_passes =
-                self.payload_quiet_passes.saturating_add(1);
-            if self.payload_quiet_passes >= 2 {
-                self.payload_sweep_verified = true;
-                return PayloadSweepOutcome::Quiet;
-            }
-            PayloadSweepOutcome::Pending
-        } else {
-            self.payload_quiet_passes = 0;
+        if live > 0 || discovered_new {
+            self.payload_quiet_since = None;
             self.payload_sweep_verified = false;
-            PayloadSweepOutcome::Pending
+            return PayloadSweepOutcome::Pending;
+        }
+        // Quiet this pass. Verification credit only from a
+        // conjunct-holding poll, anchored in elapsed time.
+        if self.payload_sweep_verified {
+            return PayloadSweepOutcome::Quiet;
+        }
+        if !credit {
+            return PayloadSweepOutcome::Pending;
+        }
+        let now = std::time::Instant::now();
+        if let Some(deadline) = self.proof_deadline
+            && now > deadline
+        {
+            // No new proof completes after expiry.
+            return PayloadSweepOutcome::Pending;
+        }
+        match self.payload_quiet_since {
+            None => {
+                self.payload_quiet_since = Some(now);
+                PayloadSweepOutcome::Pending
+            },
+            Some(started) if now >= started + PAYLOAD_QUIET_WINDOW => {
+                self.payload_sweep_verified = true;
+                PayloadSweepOutcome::Quiet
+            },
+            Some(_) => PayloadSweepOutcome::Pending,
         }
     }
 }

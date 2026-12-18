@@ -478,7 +478,10 @@ fn child_open_validates_identity_without_forking() {
 /// `intermediate.pid` and `daemon.pid`. Returns the leader
 /// script path.
 #[cfg(unix)]
-fn daemon_tree(dir: &std::path::Path) -> std::path::PathBuf {
+fn daemon_tree(
+    dir: &std::path::Path,
+    leader_waits: bool,
+) -> std::path::PathBuf {
     let intermediate = dir.join("intermediate.sh");
     std::fs::write(
         &intermediate,
@@ -486,9 +489,12 @@ fn daemon_tree(dir: &std::path::Path) -> std::path::PathBuf {
     )
     .expect("intermediate script writes");
     let leader = dir.join("leader.sh");
+    let leader_tail = if leader_waits { "wait\n" } else { "exit 0\n" };
     std::fs::write(
         &leader,
-        "#!/bin/sh\nsh \"$PAYLOAD_DIR/intermediate.sh\" &\necho $! > \"$PAYLOAD_DIR/intermediate.pid\"\nwait\n",
+        format!(
+            "#!/bin/sh\nsh \"$PAYLOAD_DIR/intermediate.sh\" &\necho $! > \"$PAYLOAD_DIR/intermediate.pid\"\n{leader_tail}"
+        ),
     )
     .expect("leader script writes");
     for path in [&leader, &intermediate] {
@@ -537,7 +543,7 @@ fn enumeration_finds_descendants_post_order() {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let dir = tempfile::TempDir::new().expect("tempdir");
-    let leader = daemon_tree(dir.path());
+    let leader = daemon_tree(dir.path(), true);
     let mut cfg = config();
     cfg.executable = leader.to_string_lossy().into_owned();
     cfg.env = vec![(
@@ -582,7 +588,10 @@ fn enumeration_finds_descendants_post_order() {
     );
     // Cleanup: sweep-kill the daemon by identity, then reap the
     // leader through its own group termination.
-    let _ = payload::kill_payload_verified(&daemon_id);
+    // SAFETY: signaling the fixture's own daemon pid.
+    unsafe {
+        libc::kill(daemon_id.pid as libc::pid_t, libc::SIGKILL);
+    }
     child.terminate();
     let _ = child.wait();
     for _ in 0..100 {
@@ -601,7 +610,7 @@ fn post_reap_walk_misses_reparented_daemon() {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let dir = tempfile::TempDir::new().expect("tempdir");
-    let leader = daemon_tree(dir.path());
+    let leader = daemon_tree(dir.path(), true);
     let mut cfg = config();
     cfg.executable = leader.to_string_lossy().into_owned();
     cfg.env = vec![(
@@ -688,4 +697,45 @@ fn linux_stat_parser_tolerates_non_utf8_comm() {
         payload::parse_linux_stat(&zombie_row).expect("zombie row parses");
     assert_eq!(info.started, 555);
     assert!(info.zombie);
+}
+
+#[cfg(all(unix, any(target_os = "linux", target_os = "macos")))]
+#[test]
+fn capture_after_root_exit_fails_closed() {
+    let _serial = super::super::GROUP_TEST_SERIALIZER
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let leader = daemon_tree(dir.path(), false);
+    let mut cfg = config();
+    cfg.executable = leader.to_string_lossy().into_owned();
+    cfg.payload_sweep_required = true;
+    cfg.env = vec![(
+        "PAYLOAD_DIR".to_string(),
+        dir.path().to_string_lossy().into_owned(),
+    )];
+    let mut child = SupervisedProcess::spawn(&cfg).expect_launched();
+    let daemon_pid = wait_pid_file(&dir.path().join("daemon.pid"));
+    for _ in 0..200 {
+        if child.has_exited() == Some(true) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(
+        child.has_exited(),
+        Some(true),
+        "leader exits before capture (chain already lost)"
+    );
+    child.capture_payloads();
+    assert!(
+        child.payload_enumeration_failed(),
+        "zombie root at first capture latches the downgrade"
+    );
+    // Cleanup outside the supervisor.
+    // SAFETY: signaling the fixture's own daemon pid.
+    unsafe {
+        libc::kill(daemon_pid as libc::pid_t, libc::SIGKILL);
+    }
+    let _ = child.wait();
 }
