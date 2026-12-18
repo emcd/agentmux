@@ -21,6 +21,7 @@
 //! local diagnostic/inscription sink; per-type cancel/cleanup lives in
 //! each method module, coordinated through `binding` teardown.
 
+pub mod backend;
 pub mod binding;
 pub mod choice;
 pub mod frame;
@@ -45,17 +46,19 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use backend::{EffectBoundary, SnapshotPoll};
 use binding::{Binding, Direction, PendingTable};
 use choice::{ChoiceGate, ChoiceResolver, DiagnosticEntry, DiagnosticSink};
 use frame::{
-    BOOTSTRAP_MAX_FRAME_BYTES, ReadEvent, ReaderShared, contract_error,
-    parse_frame, read_loop,
+    BOOTSTRAP_MAX_FRAME_BYTES, ReadEvent, ReaderShared, TransportLoss,
+    contract_error, parse_frame, read_loop,
 };
 use handshake::{LimitsProposal, VersionOffer};
 use lifecycle::{Clock, Liveness, Outbox};
+use look::{Freshness, Snapshot, SnapshotSource, snapshot_result};
 use persist::PersistTracker;
 use script::Script;
-use submit::TurnGate;
+use submit::{OutcomeLiteral, TurnGate};
 use writer::{FrameSink, WriterEvent, spawn_writer};
 
 /// Configuration for one adapter run: launch inputs, the version
@@ -127,6 +130,42 @@ pub fn run_stdio<W: Write + Send + 'static>(
     runner.serve(reader)
 }
 
+/// Live-transport entry point: identical to [`run_stdio`] but driven
+/// by the caller's effect boundary instead of the fixture script.
+/// The backend is shared (`Arc`): submit effects run on a worker
+/// thread while admission stays runnable (see `handle_submit`), so
+/// the backend must be `Send + Sync` and safe to call concurrently
+/// with snapshot polls.
+pub fn run_stdio_with_backend<W: Write + Send + 'static>(
+    config: &AdapterConfig,
+    clock: &impl Clock,
+    reader: impl Read + Send + 'static,
+    writer: W,
+    sink: &mut impl DiagnosticSink,
+    backend: Arc<dyn EffectBoundary + Send + Sync>,
+    loss_source: Arc<TransportLoss>,
+) -> i32 {
+    let (event_tx, event_rx) = mpsc::channel::<WriterEvent>();
+    let sink_queues = spawn_writer(writer, event_tx);
+    if let Err(error) = config.script.validate_for_profile(&config.profile) {
+        sink.record(DiagnosticEntry {
+            code: "invalid_script_for_profile".to_string(),
+            detail: error.to_string(),
+        });
+        return EXIT_REFUSAL;
+    }
+    let mut runner = Adapter::with_backend(
+        config,
+        clock,
+        sink_queues,
+        event_rx,
+        sink,
+        backend,
+    );
+    runner.loss_source = loss_source;
+    runner.serve(reader)
+}
+
 /// Deterministic replay entry point: identical to [`run_stdio`] but
 /// every admitted enqueue completes before the next begins. The
 /// writer thread still moves the bytes (same scheduling code as
@@ -180,12 +219,28 @@ pub(crate) enum Incoming {
 pub(crate) struct PendingSubmit {
     pub(crate) correlation: String,
     pub(crate) inbound_wire: u64,
+    pub(crate) ack: OutcomeLiteral,
     pub(crate) choice: Option<PendingChoice>,
 }
 
 pub(crate) struct PendingChoice {
     pub(crate) wire_id: u64,
     pub(crate) resolver: ChoiceResolver,
+}
+
+/// One submit effect in flight on its worker thread (live path):
+/// the dispatch loop stays runnable while the effect runs, so a
+/// concurrent second submit is validated and refused busy at
+/// admission instead of executing after the first succeeds. The
+/// receiver and join handle ride with the turn so completion —
+/// or a vanished worker — resolves through the same drain path.
+pub(crate) struct InFlightSubmit {
+    pub(crate) id: Value,
+    pub(crate) inbound_wire: u64,
+    pub(crate) correlation: String,
+    pub(crate) message_id: String,
+    pub(crate) rx: std::sync::mpsc::Receiver<backend::SubmitTurn>,
+    pub(crate) handle: std::thread::JoinHandle<()>,
 }
 
 /// A look held open under prime-wait: the first poll anchored
@@ -209,6 +264,7 @@ pub(crate) struct PendingLook {
 pub(crate) struct Adapter<'a> {
     pub(crate) config: &'a AdapterConfig,
     pub(crate) clock: &'a dyn Clock,
+    pub(crate) backend: Arc<dyn EffectBoundary + Send + Sync>,
     pub(crate) queues: Option<FrameSink>,
     pub(crate) writer_events: Receiver<WriterEvent>,
     pub(crate) writer_exited: bool,
@@ -234,17 +290,34 @@ pub(crate) struct Adapter<'a> {
     /// Set only by the deterministic replay entry point; live runs
     /// never wait inside enqueue.
     pub(crate) lockstep_replay: bool,
+    /// Live-path submit effects run on a worker thread so admission
+    /// stays runnable during a parked write (single-flight busy is
+    /// answered at admission, never queued into execution). The
+    /// scripted reference path stays synchronous: its effects are
+    /// instant and pure, and its deterministic frame order —
+    /// including choice replies preloaded against the raise — is
+    /// part of the oracle the conformance transcripts pin.
+    pub(crate) async_submit: bool,
     /// Operative cap on concurrently held prime-waits: the proposal
     /// default until the hello result installs the negotiated value.
     /// Immediate answers retire at once and never occupy the cap.
     pub(crate) look_cap: usize,
     pub(crate) advance_idx: usize,
     pub(crate) turn: TurnGate,
+    /// Submit effect currently running on its worker thread, if
+    /// any (live path only; replay submits synchronously).
+    pub(crate) in_flight_submit: Option<InFlightSubmit>,
+    /// Worker custody retained after a fence-hint resolved its
+    /// attempt as unknown: the late outcome is drained and
+    /// discarded (never a second ack, never a gate release), and
+    /// the handle is reaped when the worker finishes.
+    pub(crate) retired_submit: Option<InFlightSubmit>,
     pub(crate) choice_gate: ChoiceGate,
     pub(crate) persist: PersistTracker,
     pub(crate) outbox: Outbox,
     pub(crate) liveness: Option<Liveness>,
     pub(crate) pending_submit: Option<PendingSubmit>,
+    pub(crate) loss_source: Arc<TransportLoss>,
     pub(crate) failed: bool,
     pub(crate) frame_bound: Arc<AtomicUsize>,
     pub(crate) read_bound: Arc<AtomicUsize>,
@@ -284,9 +357,36 @@ impl<'a> Adapter<'a> {
         writer_events: Receiver<WriterEvent>,
         sink: &'a mut dyn DiagnosticSink,
     ) -> Self {
+        let backend: Arc<dyn EffectBoundary + Send + Sync> =
+            Arc::new(config.script.clone());
+        let mut adapter = Self::with_backend(
+            config,
+            clock,
+            queues,
+            writer_events,
+            sink,
+            backend,
+        );
+        adapter.async_submit = false;
+        adapter
+    }
+
+    /// Builds an adapter driven by a live effect boundary instead of
+    /// the fixture script: same wire engine, real transport effects.
+    /// The backend is shared across the submit worker thread and the
+    /// snapshot poll path, hence `Send + Sync`.
+    pub(crate) fn with_backend(
+        config: &'a AdapterConfig,
+        clock: &'a dyn Clock,
+        queues: FrameSink,
+        writer_events: Receiver<WriterEvent>,
+        sink: &'a mut dyn DiagnosticSink,
+        backend: Arc<dyn EffectBoundary + Send + Sync>,
+    ) -> Self {
         Self {
             config,
             clock,
+            backend,
             queues: Some(queues),
             writer_events,
             writer_exited: false,
@@ -313,9 +413,12 @@ impl<'a> Adapter<'a> {
             deferred_data: VecDeque::new(),
             deferred_ctrl: VecDeque::new(),
             lockstep_replay: false,
+            async_submit: true,
             look_cap: config.proposal.max_looks_in_flight as usize,
             advance_idx: 0,
             turn: TurnGate::new(),
+            in_flight_submit: None,
+            retired_submit: None,
             choice_gate: ChoiceGate::new(
                 config.proposal.max_choices_in_flight as usize,
             ),
@@ -326,6 +429,7 @@ impl<'a> Adapter<'a> {
             ),
             liveness: None,
             pending_submit: None,
+            loss_source: Arc::new(TransportLoss::new()),
             failed: false,
             ev_max: 0,
             ev_window_ms: 0,
@@ -353,6 +457,7 @@ impl<'a> Adapter<'a> {
             done: self.done.clone(),
             rx_queued: self.rx_queued.clone(),
             rx_budget: self.rx_budget.clone(),
+            loss: std::sync::Arc::clone(&self.loss_source),
         };
         thread::spawn(move || {
             read_loop(reader, tx, gate_rx, shared);
@@ -368,6 +473,11 @@ impl<'a> Adapter<'a> {
     fn event_loop(&mut self, rx: &Receiver<ReadEvent>) -> i32 {
         loop {
             self.drain_writer_events();
+            // A completed submit effect resolves before any new
+            // frame is admitted this turn: ack wire order matches
+            // admission order, and the gate frees (or holds, on
+            // unknown) exactly when the outcome is processed.
+            self.drain_submit_completion();
             // Deferred frames go before new input: older enqueues
             // first, control lane before data. The run loop never
             // parks inside a send, so inbound fence, cancel,
@@ -547,10 +657,7 @@ impl<'a> Adapter<'a> {
             return self.dispatch_request(method, &envelope);
         }
         if self.dispatch_reply(&envelope) {
-            let now = self.clock.now_ms();
-            if let Some(liveness) = &mut self.liveness {
-                liveness.observe(now);
-            }
+            self.observe_liveness();
         }
         None
     }
@@ -590,6 +697,10 @@ impl<'a> Adapter<'a> {
         if let Some(liveness) = &mut self.liveness {
             liveness.observe(now);
         }
+        // The backend loss watcher's clock follows the same
+        // admitted-frame semantics: only a fully validated frame
+        // refreshes it, never raw reader completion.
+        self.loss_source.mark_frame();
     }
 
     pub(crate) fn wire_id_of(&mut self, envelope: &Value) -> Option<u64> {
@@ -756,7 +867,8 @@ impl<'a> Adapter<'a> {
     }
 
     /// Sweeps held prime-waits: answers snapshots available since the
-    /// anchor fresh, and expires overdue waits stale-tagged priming.
+    /// anchor fresh, expires overdue waits stale-tagged priming, and
+    /// retires immediately-unavailable targets synthetic-stale.
     /// Unready waits stay held while other traffic proceeds.
     pub(crate) fn sweep_looks(&mut self) {
         let now = self.clock.now_ms();
@@ -765,33 +877,52 @@ impl<'a> Adapter<'a> {
         for look in pending.drain(..) {
             let anchor =
                 self.prime_anchors.get(&look.handle).copied().unwrap_or(now);
-            let available = self.snapshot_available(&look.target, anchor, now);
-            if available {
-                self.answer_fresh_look(&look);
-                self.table.retire(Direction::Inbound, look.wire);
-            } else if now >= look.deadline_ms {
-                self.answer_priming_look(&look);
-                self.table.retire(Direction::Inbound, look.wire);
-            } else {
-                held.push(look);
+            match self.backend.poll_snapshot(&look.target, anchor, now) {
+                SnapshotPoll::Available(entries) => {
+                    self.answer_fresh_look(&look, &entries);
+                    self.table.retire(Direction::Inbound, look.wire);
+                },
+                SnapshotPoll::Unavailable { reason } => {
+                    self.answer_unavailable_look(&look, reason);
+                    self.table.retire(Direction::Inbound, look.wire);
+                },
+                SnapshotPoll::NotYet if now >= look.deadline_ms => {
+                    self.answer_priming_look(&look);
+                    self.table.retire(Direction::Inbound, look.wire);
+                },
+                SnapshotPoll::NotYet => held.push(look),
             }
         }
         self.pending_looks = held;
     }
 
-    /// Reports whether the scripted snapshot for `target` is available
-    /// at `now` given its first-poll `anchor`: immediately when no
-    /// delay is scripted, or once anchor plus delay has passed.
-    /// Unscripted targets never become available.
-    pub(crate) fn snapshot_available(
-        &self,
-        target: &str,
-        anchor: u64,
-        now: u64,
-    ) -> bool {
-        match self.config.script.snapshot_for(target) {
-            None => false,
-            Some(scripted) => now >= anchor.saturating_add(scripted.delay_ms),
-        }
+    /// Answers one look synthetic-stale for a target whose snapshot
+    /// can never become available. Never held: the wait would only
+    /// expire.
+    pub(crate) fn answer_unavailable_look(
+        &mut self,
+        look: &PendingLook,
+        reason: &str,
+    ) {
+        let generation = self
+            .binding
+            .as_ref()
+            .map(|binding| binding.adapter_generation)
+            .unwrap_or(0);
+        let _ = self.write_value(&json!({
+            "jsonrpc": "2.0",
+            "id": look.wire.to_string(),
+            "result": snapshot_result(&Snapshot {
+                correlation_id: look.correlation.clone(),
+                adapter_generation: generation,
+                entries: Vec::new(),
+                freshness: Freshness::Stale,
+                source: SnapshotSource::Synthetic,
+                stale: true,
+                discontinuity: false,
+                stale_reason_code: Some(reason.to_string()),
+                entries_total_override: None,
+            }),
+        }));
     }
 }

@@ -13,7 +13,26 @@ use super::Adapter;
 use super::EXIT_CLEAN;
 use super::binding::{CallKind, Direction};
 use super::look;
+use super::submit::OutcomeLiteral;
 use super::writer::{Lane, WriterEvent};
+
+/// Exit-path bound for waiting on a submit worker before its
+/// outcome is abandoned: long enough for loss-triggered writes to
+/// abandon and report, short enough that a wedged effect cannot
+/// wedge process exit. The fence path never waits at all.
+const WORKER_EXIT_JOIN_BOUND: Duration = Duration::from_secs(2);
+
+/// How terminalization resolves a submit worker still in flight.
+enum WorkerResolution {
+    /// Exit paths (EOF, liveness, terminate, failures): bounded
+    /// wait, then process a arrived outcome or record unknown.
+    BoundedExit,
+    /// Fence-hint (non-exit): answer once from available evidence
+    /// without joining — the loop must keep serving control
+    /// frames with stdin open — retain worker custody, and hold
+    /// the single-flight slot.
+    ResolveUnknownRetain,
+}
 
 impl<'a> Adapter<'a> {
     /// Drains completed writer reports into queue accounting without
@@ -174,6 +193,25 @@ impl<'a> Adapter<'a> {
         code
     }
     pub(crate) fn terminalize_all(&mut self, reason: &str) {
+        self.terminalize_inner(reason, WorkerResolution::BoundedExit);
+    }
+
+    /// Fence-hint terminalization: per-call resolution without
+    /// exit — in particular without joining a parked submit
+    /// worker, which would wedge the loop behind an effect the
+    /// hint does not interrupt.
+    pub(crate) fn terminalize_for_fence(&mut self) {
+        self.terminalize_inner(
+            "fence_hint",
+            WorkerResolution::ResolveUnknownRetain,
+        );
+    }
+
+    fn terminalize_inner(
+        &mut self,
+        reason: &str,
+        worker_resolution: WorkerResolution,
+    ) {
         self.record("terminalize", reason);
         // Sync writer state first: a dead transport reports through
         // the event channel, and teardown must observe it before
@@ -209,6 +247,84 @@ impl<'a> Adapter<'a> {
         // observed, and a fence hint is not cessation. Draining the
         // choice gate is safe: every open choice terminalizes now.
         self.choice_gate.drain();
+        // In-flight worker resolution (see `WorkerResolution`):
+        // fence answers once from available evidence and retains
+        // custody; exit paths wait boundedly, then process a
+        // arrived outcome or record unknown and detach.
+        match worker_resolution {
+            WorkerResolution::ResolveUnknownRetain => {
+                if let Some(inflight) = self.in_flight_submit.take() {
+                    match inflight.rx.try_recv() {
+                        Ok(turn) => {
+                            let _ = inflight.handle.join();
+                            self.process_submit_turn(
+                                &inflight.id,
+                                inflight.inbound_wire,
+                                &inflight.correlation,
+                                &inflight.message_id,
+                                turn,
+                            );
+                        },
+                        Err(_) => {
+                            self.complete_submit(
+                                &inflight.id,
+                                inflight.inbound_wire,
+                                &inflight.correlation,
+                                OutcomeLiteral::SubmissionUnknown,
+                            );
+                            self.retired_submit = Some(inflight);
+                        },
+                    }
+                }
+            },
+            WorkerResolution::BoundedExit => {
+                if let Some(inflight) = self.in_flight_submit.take() {
+                    Self::join_worker_bounded(
+                        &inflight.handle,
+                        WORKER_EXIT_JOIN_BOUND,
+                    );
+                    if inflight.handle.is_finished() {
+                        let _ = inflight.handle.join();
+                    }
+                    match inflight.rx.try_recv() {
+                        Ok(turn) => {
+                            self.process_submit_turn(
+                                &inflight.id,
+                                inflight.inbound_wire,
+                                &inflight.correlation,
+                                &inflight.message_id,
+                                turn,
+                            );
+                        },
+                        Err(_) => {
+                            if self.turn.is_held() {
+                                self.record(
+                                    "submission_unknown",
+                                    "turn interrupted before terminal ack",
+                                );
+                            }
+                            self.table.retire(
+                                Direction::Inbound,
+                                inflight.inbound_wire,
+                            );
+                        },
+                    }
+                    // An unfinished handle drops here: the thread
+                    // detaches and its late send fails on the
+                    // closed channel. A finished handle was joined
+                    // above.
+                }
+                if let Some(retired) = self.retired_submit.take() {
+                    Self::join_worker_bounded(
+                        &retired.handle,
+                        WORKER_EXIT_JOIN_BOUND,
+                    );
+                    if retired.handle.is_finished() {
+                        let _ = retired.handle.join();
+                    }
+                }
+            },
+        }
         if let Some(pending) = self.pending_submit.take() {
             if pending.choice.is_some() {
                 self.record("choice_cancelled", reason);

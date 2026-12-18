@@ -50,6 +50,19 @@ impl TmuxInvocationOwner {
     fn is_terminating(&self) -> bool {
         self.terminating.load(Ordering::Acquire)
     }
+
+    /// The currently published invocation's pid, for sweep
+    /// exclusion: the owner reaps through `reap()` and clears the
+    /// slot in the same critical section, so a pid read here is
+    /// never reaped-behind-the-owner. `None` (outer) means the
+    /// slot could not be positively read (poisoned): callers must
+    /// treat ownership as unknown, never as empty.
+    pub(crate) fn invocation_pid(&self) -> Option<Option<u32>> {
+        match self.child.lock() {
+            Ok(held) => Some(held.as_ref().map(|child| child.id())),
+            Err(_) => None,
+        }
+    }
 }
 
 thread_local! {
@@ -366,8 +379,25 @@ pub(crate) fn inject_literal_text(
     text: &str,
     append_enter: bool,
 ) -> Result<(), String> {
-    if !text.is_empty() {
-        paste_into_pane(tmux_socket, pane_target, text, PasteMode::Bracketed)?;
+    inject_literal_bytes(
+        tmux_socket,
+        pane_target,
+        text.as_bytes(),
+        append_enter,
+    )
+}
+
+/// Byte-exact twin of [`inject_literal_text`]: the unit travels to
+/// the pane unaltered (no UTF-8 lossy conversion), so a terminated
+/// unit's evidence claim covers the bytes actually delivered.
+pub(crate) fn inject_literal_bytes(
+    tmux_socket: &Path,
+    pane_target: &str,
+    body: &[u8],
+    append_enter: bool,
+) -> Result<(), String> {
+    if !body.is_empty() {
+        paste_into_pane(tmux_socket, pane_target, body, PasteMode::Bracketed)?;
     }
     if append_enter {
         // Submit with an unbracketed carriage-return paste rather than
@@ -381,7 +411,7 @@ pub(crate) fn inject_literal_text(
         paste_into_pane(
             tmux_socket,
             pane_target,
-            "\r",
+            b"\r",
             PasteMode::Unbracketed,
         )?;
     }
@@ -396,7 +426,7 @@ enum PasteMode {
 fn paste_into_pane(
     tmux_socket: &Path,
     pane_target: &str,
-    text: &str,
+    text: &[u8],
     mode: PasteMode,
 ) -> Result<(), String> {
     let buffer_name = next_paste_buffer_name();
@@ -421,7 +451,7 @@ fn next_paste_buffer_name() -> String {
 fn load_tmux_buffer(
     tmux_socket: &Path,
     buffer_name: &str,
-    text: &str,
+    content: impl AsRef<[u8]>,
 ) -> Result<(), String> {
     let mut command = tmux_command(tmux_socket);
     command
@@ -459,7 +489,7 @@ fn load_tmux_buffer(
     let write_result = {
         let mut stdin = stdin;
         stdin
-            .write_all(text.as_bytes())
+            .write_all(content.as_ref())
             .map_err(|source| source.to_string())
         // Dropped here, closing the client's stdin so it sees EOF and exits.
     };

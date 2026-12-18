@@ -11,11 +11,27 @@ This directory contains executable entrypoints.
   - `agentmux` is the canonical executable for host and operator
     workflows.
 - `agentmux_adapter.rs` (`agentmux-adapter`)
-  - the only wire-adapter binary that ships: deterministic reference
-    adapter for the frozen agent-adapter wire.
+  - deterministic reference oracle for the frozen agent-adapter wire:
+    fixture scripts drive byte-identical conformance replays.
   - reads newline-delimited JSON-RPC 2.0 frames on stdin, executes
     scripted turns from a TOML fixture, writes response frames on
     stdout; diagnostics go to stderr, stdout carries frames only.
+  - the contract counterpart, not a deployment target; the live
+    transport adapters below are the shipping surface.
+- `agentmux_adapter_tmux.rs` (`agentmux-adapter-tmux`)
+  - live tmux wire adapter: one privately-owned tmux server hosting
+    the bound target's session; paste submit, capture-pane look, no
+    choice raising (generic profile only).
+  - `--initial-command` seeds the pane; `--script` is intentionally
+    absent (live, not scripted). See `src/adapter_backends/tmux.rs`.
+- `agentmux_adapter_pty.rs` (`agentmux-adapter-pty`, requires the
+  `pty` feature)
+  - live pty wire adapter: one privately-owned portable-pty child,
+    master-write submit with the terminator evidence rule,
+    terminal-snapshot look, no choice raising (generic profile
+    only).
+  - `--initial-command` spawns the child; `--script` is intentionally
+    absent (live, not scripted). See `src/adapter_backends/pty.rs`.
 - `agentmux_acp.rs` (`agentmux-poc-acp`)
   - standalone ACP TUI driver: launches an ACP server (for example
     `opencode acp`) as a subprocess and drives a prompt/response
@@ -33,18 +49,23 @@ This directory contains executable entrypoints.
 ## Notes
 
 - Runtime behavior and argument parsing are implemented in `src/commands/`
-  (operator CLI), `src/adapter/` (reference adapter), and `src/acp/`
-  (ACP client used by the TUI driver).
-- There is no tmux adapter binary: tmux is a hosting mechanism (child
-  process management for coder sessions), not an adapter transport.
-- Per-transport adapter executables beyond the reference adapter are
-  follow-on work; no other binary in this directory is one.
+  (operator CLI), `src/adapter/` (reference adapter wire engine),
+  `src/adapter_backends/` (live tmux/pty effect boundaries), and
+  `src/acp/` (ACP client used by the TUI driver).
+- There is no tmux adapter binary beyond `agentmux-adapter-tmux`:
+  tmux is a hosting mechanism (child process management for coder
+  sessions), not an adapter transport of its own.
+- Per-transport adapter executables beyond the reference oracle and
+  the tmux/pty live adapters are follow-on work; no other binary in
+  this directory is one.
 
 ## Cross-references
 
 - `src/commands/README.md` — operator CLI surface.
-- `src/adapter/` — the reference adapter implementation and the frozen
-  agent-adapter wire contract it speaks.
+- `src/adapter/` — the wire engine all adapters share plus the
+  reference oracle's fixture-script interpreter.
+- `src/adapter_backends/` — the live tmux/pty effect boundaries behind
+  the wire engine.
 - `documentation/architecture/openspec/specs/acp-client/spec.md` — the
   ACP TUI driver contract.
 - `src/pty/README.md` — the Pty transport the smoke POC exercises.

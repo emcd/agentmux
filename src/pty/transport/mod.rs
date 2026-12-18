@@ -66,7 +66,7 @@ pub type PtyMirrorStateFn = Arc<dyn Fn(WorkerReadinessState) + Send + Sync>;
 use super::state::{PtyConfigSnapshot, PtyOutputView, PtyShared};
 
 mod lifecycle;
-mod runtime;
+pub(crate) mod runtime;
 
 /// Default pty cols when the per-coder config does not set them.
 pub const DEFAULT_COLS: u16 = 120;

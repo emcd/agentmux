@@ -523,6 +523,10 @@ impl Adapter<'_> {
                     if envelope.get("id").and_then(Value::as_str)
                         == Some(&hello_wire.to_string())
                     {
+                        // Matched on ID only: validation and
+                        // binding happen below. The loss watcher's
+                        // clock arms at successful binding, never
+                        // on a merely-matching reply.
                         break envelope;
                     }
                     self.record(
@@ -602,6 +606,12 @@ impl Adapter<'_> {
             self.clock.now_ms(),
             self.config.liveness_timeout_ms,
         ));
+        // Arm the backend loss watcher's post-bind liveness clock
+        // alongside engine liveness, at successful binding and
+        // before the reader gate reopens: a matching but rejected
+        // hello reply never arms it, and the watcher's window
+        // starts no earlier than the engine's own.
+        self.loss_source.mark_bound();
         // The transition is ordered before post-hello acquisition:
         // installing first, opening the reader gate second, so no
         // coalesced first operation is ever read under the bootstrap
@@ -650,8 +660,7 @@ impl Adapter<'_> {
     }
 }
 
-/// Install accounting test: one test function by the inline-test
-/// rule.
+/// Install accounting and binding-arm tests.
 #[cfg(test)]
 mod install_tests {
     use std::collections::HashMap;
@@ -736,5 +745,82 @@ mod install_tests {
         assert!(!adapter.outbox.is_empty());
         adapter.outbox.release_data(3_596);
         assert!(adapter.outbox.is_empty());
+    }
+
+    /// Drives the real `handshake()` with one preloaded reply
+    /// frame (wire id 1 is the first mint on a fresh table) and
+    /// returns the handshake verdict plus the adapter's loss
+    /// source, cloned before the call.
+    fn drive_handshake(
+        reply: serde_json::Value,
+    ) -> (
+        Result<(), ()>,
+        std::sync::Arc<super::super::lifecycle::TransportLoss>,
+    ) {
+        use super::super::frame::ReadEvent;
+
+        let config = test_config();
+        let clock = ManualClock::new(1_000);
+        let (event_tx, event_rx) = mpsc::channel();
+        let queues = spawn_writer(std::io::Cursor::new(Vec::new()), event_tx);
+        let mut sink = Vec::new();
+        let mut adapter =
+            Adapter::new(&config, &clock, queues, event_rx, &mut sink);
+        let loss = std::sync::Arc::clone(&adapter.loss_source);
+        let (tx, rx) = mpsc::channel();
+        tx.send(ReadEvent::Frame(reply.to_string().into_bytes()))
+            .expect("queue reply");
+        (adapter.handshake(&rx, 1_000), loss)
+    }
+
+    /// The loss watcher's clock arms at successful binding only:
+    /// a matching-id but rejected hello reply (here: an error
+    /// reply) must leave it unarmed, while a valid reply arms it
+    /// through the same handshake path. `stale(.., 0)` is the
+    /// observable: false while unbound at any window, true once
+    /// bound at the zero boundary.
+    #[test]
+    fn rejected_matching_hello_never_arms_loss_watcher() {
+        let rejected = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": "1",
+            "error": {"code": -32_000, "message": "refused"},
+        });
+        let (verdict, loss) = drive_handshake(rejected);
+        assert!(verdict.is_err(), "error reply refuses the handshake");
+        assert!(
+            !loss.stale(loss.last_frame_ms(), 0),
+            "rejected matching hello must not arm the loss watcher"
+        );
+
+        let accepted = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": "1",
+            "result": {
+                "runtime_instance": "ri-1",
+                "adapter_generation": 1,
+                "selected_major": 2,
+                "selected_minor": 0,
+                "negotiated_limits": {
+                    "max_frame_bytes": 65_536,
+                    "queue_tx_bytes": 16_777_216,
+                    "queue_rx_bytes": 16_777_216,
+                    "max_control_pending": 32,
+                    "max_events_per_second": 100,
+                    "window_seconds": 1,
+                    "max_submits_in_flight": 64,
+                    "max_choices_in_flight": 16,
+                    "max_looks_in_flight": 8,
+                    "drain_wait_ms": 250,
+                },
+                "snapshot_b64": "",
+            },
+        });
+        let (verdict, loss) = drive_handshake(accepted);
+        assert!(verdict.is_ok(), "valid hello binds");
+        assert!(
+            loss.stale(loss.last_frame_ms(), 0),
+            "successful binding arms the loss watcher"
+        );
     }
 }

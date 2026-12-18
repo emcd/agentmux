@@ -159,6 +159,7 @@ pub fn fence_snapshot(correlation_id: &str, adapter_generation: u64) -> Value {
 
 use super::Adapter;
 use super::PendingLook;
+use super::backend::{LiveEntry, SnapshotPoll};
 use super::binding::{CallKind, Direction};
 use super::frame::contract_error;
 
@@ -281,52 +282,48 @@ impl Adapter<'_> {
             .get("target_session")
             .and_then(Value::as_str)
             .unwrap_or("");
-        let generation = self
-            .binding
-            .as_ref()
-            .map(|binding| binding.adapter_generation)
-            .unwrap_or(0);
         let now = self.clock.now_ms();
         // The anchor is keyed by the stable logical handle and set at
         // the first poll: the handle survives generation replacement
         // by rebinding, so the anchor lives with the handle.
         let anchor = *self.prime_anchors.entry(handle.clone()).or_insert(now);
-        if self.config.script.snapshot_for(target).is_none() {
-            // Unscripted targets never become available: answer
-            // synthetic-stale immediately rather than holding a wait
-            // that could only expire.
-            let _ = self.write_value(&json!({
-                "jsonrpc": "2.0",
-                "id": wire.to_string(),
-                "result": snapshot_result(&Snapshot {
-                    correlation_id: correlation.clone(),
-                    adapter_generation: generation,
-                    entries: Vec::new(),
-                    freshness: Freshness::Stale,
-                    source: SnapshotSource::Synthetic,
-                    stale: true,
-                    discontinuity: false,
-                    stale_reason_code: Some(
-                        "no_snapshot_scripted".to_string(),
-                    ),
-                    entries_total_override: None,
-                }),
-            }));
-            self.table.retire(Direction::Inbound, wire);
-            return None;
-        }
-        if self.snapshot_available(target, anchor, now) {
-            self.answer_fresh_look(&PendingLook {
-                wire,
-                correlation: correlation.clone(),
-                target: target.to_string(),
-                handle,
-                deadline_ms: now,
-                lines,
-                offset,
-            });
-            self.table.retire(Direction::Inbound, wire);
-            return None;
+        match self.backend.poll_snapshot(target, anchor, now) {
+            SnapshotPoll::Available(entries) => {
+                self.answer_fresh_look(
+                    &PendingLook {
+                        wire,
+                        correlation: correlation.clone(),
+                        target: target.to_string(),
+                        handle,
+                        deadline_ms: now,
+                        lines,
+                        offset,
+                    },
+                    &entries,
+                );
+                self.table.retire(Direction::Inbound, wire);
+                return None;
+            },
+            SnapshotPoll::Unavailable { reason } => {
+                // Targets that can never become available answer
+                // synthetic-stale immediately rather than holding a
+                // wait that could only expire.
+                self.answer_unavailable_look(
+                    &PendingLook {
+                        wire,
+                        correlation: correlation.clone(),
+                        target: target.to_string(),
+                        handle,
+                        deadline_ms: now,
+                        lines,
+                        offset,
+                    },
+                    reason,
+                );
+                self.table.retire(Direction::Inbound, wire);
+                return None;
+            },
+            SnapshotPoll::NotYet => {},
         }
         if prime_timeout_ms == 0 {
             self.answer_priming_look(&PendingLook {
@@ -356,37 +353,33 @@ impl Adapter<'_> {
         None
     }
 
-    /// Answers one look with its scripted snapshot rendered fresh,
+    /// Answers one look with its backend snapshot rendered fresh,
     /// applying the requested lines/offset window as a tail-N slice
     /// (mirroring the relay's slicing of the same frozen params):
     /// entries_total counts the whole snapshot,
     /// returned_entries_count counts the window, an offset past the
-    /// start yields an empty window, and scripted per-entry flags are
+    /// start yields an empty window, and backend per-entry flags are
     /// preserved verbatim — a cut is expressed through the counts,
     /// never by rewriting entry content.
-    pub(crate) fn answer_fresh_look(&mut self, look: &PendingLook) {
+    pub(crate) fn answer_fresh_look(
+        &mut self,
+        look: &PendingLook,
+        entries: &[LiveEntry],
+    ) {
         let generation = self
             .binding
             .as_ref()
             .map(|binding| binding.adapter_generation)
             .unwrap_or(0);
-        let scripted: Vec<SnapshotEntry> = self
-            .config
-            .script
-            .snapshot_for(&look.target)
-            .map(|scripted| {
-                scripted
-                    .entries
-                    .iter()
-                    .map(|entry| SnapshotEntry {
-                        kind: entry.kind.clone(),
-                        seq: entry.seq,
-                        text_base64: base64_encode(&entry.text),
-                        truncated: entry.truncated,
-                    })
-                    .collect()
+        let scripted: Vec<SnapshotEntry> = entries
+            .iter()
+            .map(|entry| SnapshotEntry {
+                kind: entry.kind.clone(),
+                seq: entry.seq,
+                text_base64: base64_encode(&entry.text),
+                truncated: entry.truncated,
             })
-            .unwrap_or_default();
+            .collect();
         let total = scripted.len() as u64;
         // Tail-N window, mirroring the relay's own slicing of the
         // same frozen params (src/acp/state.rs): skip `offset`

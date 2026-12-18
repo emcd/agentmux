@@ -2,6 +2,14 @@
 mod acp;
 #[path = "integration/adapter_conformance/mod.rs"]
 mod adapter_conformance;
+#[path = "integration/adapter_live_pty.rs"]
+#[cfg(feature = "pty")]
+mod adapter_live_pty;
+#[path = "integration/adapter_live_pty_blocked.rs"]
+#[cfg(feature = "pty")]
+mod adapter_live_pty_blocked;
+#[path = "integration/adapter_live_tmux.rs"]
+mod adapter_live_tmux;
 #[path = "integration/adapter_pipes.rs"]
 mod adapter_pipes;
 #[path = "integration/adapter_pipes_handshake.rs"]
@@ -58,6 +66,8 @@ mod session_relay_revocation_recovery;
 mod session_relay_stream;
 #[path = "integration/supervisor_bind.rs"]
 mod supervisor_bind;
+#[path = "integration/supervisor_bind_live.rs"]
+mod supervisor_bind_live;
 #[path = "integration/support/mod.rs"]
 mod support;
 #[path = "integration/transport_generation_fence.rs"]

@@ -119,7 +119,7 @@ pub(super) fn publish(
     }
 }
 
-fn install_handlers(
+pub(crate) fn install_handlers(
     terminal: &mut libghostty_vt::Terminal<'_, '_>,
     writer: Arc<std::sync::Mutex<Box<dyn Write + Send>>>,
     cols: u16,
