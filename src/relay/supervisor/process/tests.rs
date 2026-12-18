@@ -1,14 +1,13 @@
-use super::super::config::AdapterProfile;
 use super::super::pipe::PipeReader;
 use super::*;
 use std::sync::Mutex;
 
 fn config() -> AdapterSupervisorConfig {
-    AdapterSupervisorConfig::minimal("echo", "alpha", AdapterProfile::Generic)
+    AdapterSupervisorConfig::minimal("echo", "alpha")
 }
 
 /// A `sleep 30` script file, never a direct `sh`/`sleep`
-/// invocation: the supervisor appends `--target/--profile/
+/// invocation: the supervisor appends `--target/
 /// --executable` argv that a directly-invoked shell parses as
 /// *its own options* and rejects (`Illegal option`), and that GNU
 /// sleep rejects as an invalid interval — so a direct spawn dies

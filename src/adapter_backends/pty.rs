@@ -682,6 +682,7 @@ impl EffectBoundary for PtyBackend {
                         seq: index as u64 + 1,
                         text,
                         truncated: false,
+                        entry_meta: None,
                     })
                     .collect(),
             ),

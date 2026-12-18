@@ -26,19 +26,22 @@ same layout from the other side of the wall.
 
 ## What a configuration root contains
 
-A configuration root is an ordinary directory. It holds six named TOML
-files at the root, plus a `bundles/` subdirectory whose contents are
-operator-defined bundle definitions. The schema is fixed; the contents
+A configuration root is an ordinary directory. It holds seven named TOML
+files at the root, plus `bundles/` and `profiles/` subdirectories whose
+contents are operator-defined. The schema is fixed; the contents
 are yours.
 
 ```
-coders.toml      # coder definitions                  (required)
+coders.toml      # coder definitions                  (required unless profiles/ carries the bundle)
 policies.toml    # authorization policy presets       (required)
+adapters.toml    # adapter registrations              (optional; required when a profile names one)
 relay.toml       # relay-wide settings and peers      (optional)
 users.toml       # operator identities and policies   (optional)
 ui.toml          # UI-surface defaults                (optional)
 mcp.toml         # MCP server association             (optional)
 bundles/         # one file per bundle
+  *.toml
+profiles/        # one execution profile per file (filename stem = profile id)
   *.toml
 ```
 
@@ -89,6 +92,46 @@ What lives in a coder entry:
   environment, applied before the bundle and session layers
   ([`src/configuration/loaders.rs:543-559`](../../src/configuration/loaders.rs)
   applies the per-variable, most-specific-wins merge).
+
+### `profiles/<id>.toml` — execution profiles, and `adapters.toml` — registrations
+
+An execution profile is the canonical launch recipe replacing a
+`[[coders]]` entry: the file carries exactly one transport subtable
+(`[tmux]`, `[acp]`, or `[pty]`, same fields as the matching coder
+subtable) and `[[environment]]` layers, plus optionally:
+
+- `adapter = "<registration-name>"` — opts sessions referencing this
+  profile (`profile = "<id>"` on a session, mutually exclusive with
+  `coder`) into supervisor-managed adapter delivery.
+- `[arguments]` — adapter-specific `key = "value"` pairs, validated at
+  load against the registration's declared keys. Owner-reserved keys
+  (target, binding, containment, protocol, executable selection)
+  refuse at load and can never override supervisor-owned flags.
+
+Sessions reference a profile with `profile = "<id>"` instead of
+`coder = "<id>"`. Legacy `coders.toml` entries keep working unchanged:
+they normalize to adapter-less profiles (in-process drivers, never
+silently assigned an adapter). The same id in both `coders.toml` and
+`profiles/` refuses as ambiguous. A bundle using profiles may omit
+`coders.toml` entirely.
+
+`adapters.toml` is the flat registry profiles name into. Each
+`[[adapters]]` entry declares exactly one launch source —
+
+- `executable = "/absolute/path"` (operator-trusted, load-checked), or
+- `builtin = "<shipped-name>"` (resolved to the packaged sibling binary
+  beside the running `agentmux` by install-dir discovery — never PATH),
+
+plus `protocol-major` (must match the relay's wire major) and the
+declared argument keys (`argument-keys`, and `required-argument-keys`
+for keys every profile must supply). A registry entry may not shadow a
+shipped builtin name with an external path. The registry holds
+availability only — no per-session arguments live there. At load,
+member → profile → registration preflight-resolves into one immutable
+launch record; unknown registrations, reserved or undeclared argument
+keys, missing required keys, and unresolvable paths refuse by name.
+Supervised hosting is lifecycle-only until the activation gate:
+delivery traffic still rides the in-process transports.
 
 ### How long a delivery can wait
 

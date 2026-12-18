@@ -69,7 +69,7 @@ pub struct ScriptedTurn {
 /// One scripted snapshot answering look polls for a target.
 /// Freshness is derived, never scripted: an available scripted
 /// snapshot renders fresh; priming and absent snapshots render stale.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct ScriptedSnapshot {
     pub target: String,
     #[serde(default)]
@@ -85,13 +85,18 @@ pub struct ScriptedSnapshot {
 }
 
 /// One scripted snapshot entry; text is literal (base64 at render).
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct ScriptedEntry {
     pub kind: String,
     pub seq: u64,
     pub text: String,
     #[serde(default)]
     pub truncated: bool,
+    /// Kind-specific structured data, carried on the wire as the
+    /// opaque `entry_meta` object (re-frozen v2). Absent means the
+    /// entry renders no `entry_meta` key.
+    #[serde(default)]
+    pub entry_meta: Option<toml::Value>,
 }
 
 /// One scripted lifecycle event to emit.
@@ -110,7 +115,7 @@ pub struct ScriptedClock {
 }
 
 /// A parsed fixture script.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 pub struct Script {
     #[serde(default)]
     pub turns: Vec<ScriptedTurn>,
@@ -146,7 +151,7 @@ impl std::fmt::Display for ScriptError {
             Self::UnknownSnapshotKind { kind } => {
                 write!(
                     formatter,
-                    "scripted snapshot kind {kind:?} is not valid for this profile"
+                    "scripted snapshot kind {kind:?} is outside the closed entry-kind vocabulary"
                 )
             },
             Self::UnknownEventKind { kind } => {
@@ -194,37 +199,36 @@ impl Script {
             .find(|turn| turn.correlation == correlation_id)
     }
 
-    /// Validates scripted payload domains against the adapter
-    /// profile before any wire traffic: snapshot entry kinds are
-    /// closed per profile (generic admits only `text`; the ACP
-    /// profile additionally admits the agent-surface kinds), and
-    /// lifecycle event kinds are closed to the frozen domain
-    /// regardless of profile. A trusted fixture is never permission
-    /// to emit a non-conforming frame.
+    /// Validates scripted payload domains before any wire traffic:
+    /// snapshot entry kinds are closed to the one re-frozen
+    /// vocabulary for every sender, and lifecycle event kinds are
+    /// closed to the frozen domain. A trusted fixture is never
+    /// permission to emit a non-conforming frame.
     ///
     /// # Errors
     ///
     /// Returns [`ScriptError::UnknownSnapshotKind`] for an entry kind
-    /// outside the profile's closed set and
+    /// outside the closed vocabulary and
     /// [`ScriptError::UnknownEventKind`] for an event kind outside
     /// the frozen domain.
-    pub fn validate_for_profile(
-        &self,
-        profile: &str,
-    ) -> Result<(), ScriptError> {
-        const GENERIC_KINDS: &[&str] = &["text"];
-        const ACP_KINDS: &[&str] =
+    pub fn validate(&self) -> Result<(), ScriptError> {
+        const SNAPSHOT_KINDS: &[&str] =
             &["text", "user", "agent", "cognition", "invocation", "update"];
         const EVENT_KINDS: &[&str] =
             &["ready", "degraded", "failed", "progress", "heartbeat"];
-        let snapshot_kinds = if profile == "acp" {
-            ACP_KINDS
-        } else {
-            GENERIC_KINDS
-        };
         for snapshot in &self.snapshots {
             for entry in &snapshot.entries {
-                if !snapshot_kinds.contains(&entry.kind.as_str()) {
+                if let Some(meta) = &entry.entry_meta
+                    && !meta.is_table()
+                {
+                    return Err(ScriptError::Malformed {
+                        reason: format!(
+                            "entry_meta for kind {:?} must be an object",
+                            entry.kind
+                        ),
+                    });
+                }
+                if !SNAPSHOT_KINDS.contains(&entry.kind.as_str()) {
                     return Err(ScriptError::UnknownSnapshotKind {
                         kind: entry.kind.clone(),
                     });
@@ -310,6 +314,10 @@ impl EffectBoundary for Script {
                         seq: entry.seq,
                         text: entry.text.clone(),
                         truncated: entry.truncated,
+                        entry_meta: entry
+                            .entry_meta
+                            .as_ref()
+                            .and_then(|meta| serde_json::to_value(meta).ok()),
                     })
                     .collect(),
             )

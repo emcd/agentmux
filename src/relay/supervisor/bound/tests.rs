@@ -1,13 +1,9 @@
-use super::super::config::{AdapterProfile, AdapterSupervisorConfig};
+use super::super::config::AdapterSupervisorConfig;
 use super::super::process::LaunchOutcome;
 use super::*;
 
 fn config_for(executable: &str, args: Vec<String>) -> AdapterSupervisorConfig {
-    let mut config = AdapterSupervisorConfig::minimal(
-        "true",
-        "alpha",
-        AdapterProfile::Generic,
-    );
+    let mut config = AdapterSupervisorConfig::minimal("true", "alpha");
     if executable != "true" {
         config.executable = executable.to_string();
     }

@@ -314,9 +314,9 @@ fn live_pty_handshake_submit_look_eof() {
         Some("adapter.handshakeHello")
     );
     let params = hello.get("params").expect("hello params");
-    assert_eq!(
-        params.get("adapter_profile").and_then(Value::as_str),
-        Some("generic")
+    assert!(
+        params.get("adapter_profile").is_none(),
+        "the re-frozen hello carries no profile tag"
     );
     assert_eq!(
         params.get("target_session").and_then(Value::as_str),

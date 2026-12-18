@@ -7,8 +7,6 @@
     "args": [
       "--target",
       "seat-1",
-      "--profile",
-      "generic",
       "--initial-command",
       "tests/fixtures/adapter/panes/seed-pty.sh",
       "--directory",
@@ -18,7 +16,6 @@
   },
   "bind": {
     "expect_hello_subset": {
-      "adapter_profile": "generic",
       "target_session": "seat-1",
       "protocol_major": 2,
       "protocol_minor": 0

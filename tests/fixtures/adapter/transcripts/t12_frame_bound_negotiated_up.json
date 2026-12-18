@@ -7,7 +7,6 @@
   "spawn": {"args": ["--target", "seat-1", "--script", "tests/fixtures/adapter/quick-ack.toml", "--max-frame-bytes", "4194304"], "env": {}},
   "bind": {
     "expect_hello_subset": {
-      "adapter_profile": "generic",
       "target_session": "seat-1",
       "protocol_major": 2,
       "protocol_minor": 0

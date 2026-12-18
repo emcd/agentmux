@@ -15,7 +15,6 @@ fn test_config(script_toml: &str) -> AdapterConfig {
     latency.insert("text".to_string(), 5_000);
     AdapterConfig {
         executable: "agentmux-adapter".to_string(),
-        profile: "generic".to_string(),
         target_session: "seat-1".to_string(),
         handshake_timeout_ms: 30_000,
         liveness_timeout_ms: 60_000,
@@ -177,18 +176,18 @@ fn valid_snapshot_b64_accepted() {
     assert_eq!(split_frames(&output).len(), 1);
 }
 
-/// GENERIC PROFILE (adapter-wire-schema): an ACP-only snapshot kind
-/// under the generic profile is rejected before any wire traffic —
-/// a trusted fixture is not permission to emit a non-conforming
-/// frame.
+/// UNIFIED KINDS (adapter-wire-schema, re-frozen v2): a snapshot
+/// kind outside the one closed vocabulary is rejected before any
+/// wire traffic — a trusted fixture is not permission to emit a
+/// non-conforming frame.
 #[test]
-fn generic_profile_rejects_acp_snapshot_kind() {
+fn unknown_snapshot_kind_rejected_before_wire() {
     let script = r#"
 [[snapshots]]
 target = "seat-1"
 
 [[snapshots.entries]]
-kind = "agent"
+kind = "bogus"
 seq = 1
 text = "hello"
 "#;
@@ -198,18 +197,18 @@ text = "hello"
     assert_eq!(code, EXIT_REFUSAL);
     assert!(output.is_empty(), "no frames before refusal");
     assert!(
-        sink.iter()
-            .any(|entry| entry.code == "invalid_script_for_profile"),
+        sink.iter().any(|entry| entry.code == "invalid_script"),
         "rejection is diagnosed: {:?}",
         sink_codes(&sink)
     );
 }
 
-/// ACP PROFILE (adapter-wire-schema): the agent-surface kinds are
-/// admitted alongside text, and a scripted agent entry answers
-/// fresh with its kind preserved.
+/// UNIFIED KINDS (adapter-wire-schema, re-frozen v2): the
+/// agent-surface kinds are admitted for every sender alongside
+/// text, and a scripted agent entry answers fresh with its kind
+/// preserved.
 #[test]
-fn acp_profile_accepts_agent_snapshot_kind() {
+fn agent_snapshot_kind_admitted_for_every_sender() {
     let script = r#"
 [[snapshots]]
 target = "seat-1"
@@ -219,8 +218,7 @@ kind = "agent"
 seq = 7
 text = "agent hello"
 "#;
-    let mut config = test_config(script);
-    config.profile = "acp".to_string();
+    let config = test_config(script);
     let look = json!({
         "jsonrpc": "2.0",
         "id": "11",
@@ -328,8 +326,7 @@ code = "whatever"
     assert_eq!(code, EXIT_REFUSAL);
     assert!(output.is_empty(), "no frames before refusal");
     assert!(
-        sink.iter()
-            .any(|entry| entry.code == "invalid_script_for_profile"),
+        sink.iter().any(|entry| entry.code == "invalid_script"),
         "rejection is diagnosed: {:?}",
         sink_codes(&sink)
     );

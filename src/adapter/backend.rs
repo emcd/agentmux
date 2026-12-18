@@ -64,6 +64,9 @@ pub struct LiveEntry {
     pub seq: u64,
     pub text: String,
     pub truncated: bool,
+    /// Opaque kind-specific structured data rendered as `entry_meta`
+    /// on the wire; live terminal backends carry none.
+    pub entry_meta: Option<serde_json::Value>,
 }
 
 /// A look poll's outcome at the effect boundary: live entries, not

@@ -5,9 +5,9 @@ use std::{
 };
 
 use super::{
-    ASSOCIATION_FILE, BUNDLE_EXTENSION, BUNDLES_DIRECTORY, CODERS_FILE,
-    ConfigurationError, ConfigurationRoots, POLICIES_FILE, RELAY_FILE,
-    UI_FILE, USERS_FILE,
+    ADAPTERS_FILE, ASSOCIATION_FILE, BUNDLE_EXTENSION, BUNDLES_DIRECTORY,
+    CODERS_FILE, ConfigurationError, ConfigurationRoots, POLICIES_FILE,
+    PROFILES_DIRECTORY, RELAY_FILE, UI_FILE, USERS_FILE,
 };
 
 /// What one layer answers for one candidate path.
@@ -210,6 +210,83 @@ pub fn effective_bundle_definitions(
     Ok(definitions)
 }
 
+/// Every physical profiles directory, highest precedence first.
+#[must_use]
+pub fn profile_directory_layers(roots: &ConfigurationRoots) -> Vec<PathBuf> {
+    roots
+        .layers()
+        .iter()
+        .map(|layer| layer.join(PROFILES_DIRECTORY))
+        .collect()
+}
+
+/// Effective execution-profile definitions keyed by profile id
+/// (filename stem), with an entry in an earlier layer shadowing an
+/// entry of the same id in a later one.
+///
+/// Profiles union by identifier exactly as bundles do: a profile only
+/// one layer defines is enumerated, and the same fault semantics
+/// apply — only an absent `profiles/` directory is absence, so a
+/// layer never contributes a silently short set.
+pub fn effective_profile_definitions(
+    roots: &ConfigurationRoots,
+) -> Result<BTreeMap<String, PathBuf>, ConfigurationError> {
+    let mut definitions = BTreeMap::new();
+    // Reversed so the earliest layer is applied last and therefore wins.
+    for directory in profile_directory_layers(roots).into_iter().rev() {
+        let entries = match std::fs::read_dir(&directory) {
+            Ok(entries) => entries,
+            Err(source) if source.kind() == ErrorKind::NotFound => continue,
+            Err(source) => {
+                return Err(ConfigurationError::unreadable_layer(
+                    directory, source,
+                ));
+            },
+        };
+        for entry in entries {
+            let entry = entry.map_err(|source| {
+                ConfigurationError::unreadable_layer(&directory, source)
+            })?;
+            let path = entry.path();
+            if path.extension().and_then(|value| value.to_str())
+                != Some(BUNDLE_EXTENSION)
+            {
+                continue;
+            }
+            match std::fs::metadata(&path) {
+                Ok(metadata) if metadata.is_file() => {},
+                Ok(_) => {
+                    return Err(ConfigurationError::layer_path_not_a_file(
+                        path,
+                    ));
+                },
+                Err(source) if source.kind() == ErrorKind::NotFound => {
+                    continue;
+                },
+                Err(source) => {
+                    return Err(ConfigurationError::unreadable_layer(
+                        path, source,
+                    ));
+                },
+            }
+            let Some(identifier) =
+                path.file_stem().and_then(|value| value.to_str())
+            else {
+                continue;
+            };
+            definitions.insert(identifier.to_string(), path);
+        }
+    }
+    Ok(definitions)
+}
+
+/// Resolves path to the adapter registry file (`adapters.toml`).
+pub fn adapters_configuration_path(
+    roots: &ConfigurationRoots,
+) -> Result<PathBuf, ConfigurationError> {
+    effective_configuration_path(roots, ADAPTERS_FILE)
+}
+
 /// Resolves path to global user configuration file (`users.toml`).
 pub fn tui_configuration_path(
     roots: &ConfigurationRoots,
@@ -244,7 +321,8 @@ pub fn relay_configuration_path(
 /// from it is one whose shadowing no surface exposes. `mcp.toml` earns its place
 /// on exactly that ground: it selects the bundle and session an MCP server binds
 /// to, so a shadowed copy silently redirects an association.
-const ROOT_CONFIGURATION_ARTIFACTS: [&str; 6] = [
+const ROOT_CONFIGURATION_ARTIFACTS: [&str; 7] = [
+    ADAPTERS_FILE,
     ASSOCIATION_FILE,
     CODERS_FILE,
     POLICIES_FILE,

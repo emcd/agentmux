@@ -2,16 +2,16 @@
 
 ### Requirement: Generic handshake exchanges neutral capabilities, readiness, and failures
 
-The handshake SHALL advertise neutral capabilities, readiness states, and typed failures that apply to every adapter profile — Tmux and Pty included. Profile-specific session semantics SHALL NOT appear in the generic handshake. Tmux and Pty adapters SHALL NOT inherit fictitious ACP sessions or capabilities from handshake text.
+The handshake SHALL advertise neutral capabilities, readiness states, and typed failures that apply to every adapter implementation — Tmux and Pty included. Transport-specific session semantics SHALL NOT appear in the generic handshake. Tmux and Pty adapters SHALL NOT inherit fictitious ACP sessions or capabilities from handshake text.
 
-#### Scenario: Handshake stays neutral across profiles
+#### Scenario: Handshake stays neutral across adapters
 
 - **WHEN** a non-ACP adapter completes the handshake
 - **THEN** no ACP session semantics (initialize/load/prompt-gate) appear in its established state; neutral target/session correlation identifiers are unaffected
 
-### Requirement: ACP adapter profile scopes ACP lifecycle semantics
+### Requirement: ACP lifecycle stays inside the ACP adapter
 
-The ordered ACP lifecycle — launch, generation publication before the first request, initialize with capabilities negotiation, session select (configured id, else persisted id, else new), session-id persistence, prompt-capability gate — SHALL apply to the ACP adapter profile only, running inside the adapter. The adapter SHALL report neutral ready/failure signals with typed codes. Bootstrap timeouts and retry cadences are ACP-profile defaults informing the timeout schema, not universal wire constants.
+The ordered ACP lifecycle — launch, generation publication before the first request, initialize with capabilities negotiation, session select (configured id, else persisted id, else new), session-id persistence, prompt-capability gate — SHALL apply inside the ACP adapter implementation only; the wire exposes only neutral lifecycle events, and non-ACP adapters SHALL NOT implement, dummy, or acknowledge ACP lifecycle steps. The adapter SHALL report neutral ready/failure signals with typed codes. Bootstrap timeouts and retry cadences are ACP-adapter defaults informing the timeout schema, not universal wire constants.
 
 #### Scenario: Generation published before first request
 

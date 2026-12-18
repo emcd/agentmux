@@ -68,7 +68,6 @@ use writer::{FrameSink, WriterEvent, spawn_writer};
 /// timeouts independently.
 pub struct AdapterConfig {
     pub executable: String,
-    pub profile: String,
     pub target_session: String,
     pub offer: VersionOffer,
     pub proposal: LimitsProposal,
@@ -119,9 +118,9 @@ pub fn run_stdio<W: Write + Send + 'static>(
     // Reject an invalid scripted configuration before any wire
     // traffic: a trusted fixture is never permission to emit a
     // non-conforming frame.
-    if let Err(error) = config.script.validate_for_profile(&config.profile) {
+    if let Err(error) = config.script.validate() {
         sink.record(DiagnosticEntry {
-            code: "invalid_script_for_profile".to_string(),
+            code: "invalid_script".to_string(),
             detail: error.to_string(),
         });
         return EXIT_REFUSAL;
@@ -147,9 +146,9 @@ pub fn run_stdio_with_backend<W: Write + Send + 'static>(
 ) -> i32 {
     let (event_tx, event_rx) = mpsc::channel::<WriterEvent>();
     let sink_queues = spawn_writer(writer, event_tx);
-    if let Err(error) = config.script.validate_for_profile(&config.profile) {
+    if let Err(error) = config.script.validate() {
         sink.record(DiagnosticEntry {
-            code: "invalid_script_for_profile".to_string(),
+            code: "invalid_script".to_string(),
             detail: error.to_string(),
         });
         return EXIT_REFUSAL;
@@ -187,9 +186,9 @@ pub fn run_replay_stdio<W: Write + Send + 'static>(
 ) -> i32 {
     let (event_tx, event_rx) = mpsc::channel::<WriterEvent>();
     let sink_queues = spawn_writer(writer, event_tx);
-    if let Err(error) = config.script.validate_for_profile(&config.profile) {
+    if let Err(error) = config.script.validate() {
         sink.record(DiagnosticEntry {
-            code: "invalid_script_for_profile".to_string(),
+            code: "invalid_script".to_string(),
             detail: error.to_string(),
         });
         return EXIT_REFUSAL;

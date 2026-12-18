@@ -43,6 +43,7 @@ fn tmux_member(session: &str) -> BundleMember {
         coder_session_id: None,
         policy_id: None,
         environment: Vec::new(),
+        adapter: None,
     }
 }
 

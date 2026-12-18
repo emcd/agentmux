@@ -92,7 +92,6 @@ fn inbound_reuse_is_refused_after_retire_and_clear() {
 fn establishment_uses_pinned_target() {
     let pinned = PinnedLaunch {
         target_session: "seat-1".to_string(),
-        adapter_profile: "generic".to_string(),
         adapter_executable: "agentmux-adapter".to_string(),
     };
     let (binding, _) = establish_binding(&pinned, "rt-9".to_string(), 3);

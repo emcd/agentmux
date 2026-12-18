@@ -30,6 +30,10 @@ normalizes them into runtime structures used by CLI, MCP, relay, and TUI code.
     validation.
 - `loaders.rs`
   - Public load APIs and per-file parsing/validation orchestration.
+- `profiles.rs`
+  - Execution-profile (`profiles/<id>.toml`) and adapter-registry
+    (`adapters.toml`) loading plus load-time preflight resolution
+    into immutable launch records.
 - `bindings.rs`
   - Validation of the `[bindings]` group in `ui.toml`: resolving action and
     context names against the TUI vocabulary, parsing chords, and refusing a
@@ -85,6 +89,13 @@ same rule at each of the three points it touches the filesystem: opening a
 `bundles/` directory, taking each directory entry, and typing each `.toml` entry.
 Only an absent `bundles/` directory is absence, so a layer never contributes a
 silently short set that reads as the definitions it holds.
+
+Execution profiles are the second directory-shaped artifact and union
+by identifier the same way (filename stem is the profile id; an earlier
+layer's profile shadows a later one). `adapters.toml` is an ordinary
+root-level file under first-layer-wins replacement. Legacy `coders.toml`
+entries normalize into adapter-less profiles at load — never silently
+assigned an adapter — and the same id defined in both places refuses.
 
 Bundle definitions are the one directory-shaped artifact, and they **union by
 identifier**: a bundle only one layer defines is enumerated, and a definition

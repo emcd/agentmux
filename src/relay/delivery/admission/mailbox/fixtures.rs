@@ -172,6 +172,7 @@ pub(super) fn task(
             coder_session_id: None,
             policy_id: None,
             environment: Vec::new(),
+            adapter: None,
         },
         authenticated_identity: None,
         on_behalf_of: None,

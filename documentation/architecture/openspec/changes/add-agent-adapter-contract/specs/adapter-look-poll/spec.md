@@ -11,12 +11,17 @@ The system SHALL provide a relay→adapter per-call `look` RPC. The request SHAL
 
 ### Requirement: Look replies carry freshness and generation
 
-Every look reply SHALL carry snapshot entries with full freshness metadata (`entries_total`, `returned_entries_count`, `freshness`, `snapshot_source`, optional `stale_reason_code`, optional `snapshot_age_ms`), the adapter_generation the snapshot was read from, and stale/discontinuity flags. The ACP profile SHALL map both replay-buffer and pane-capture reads onto snapshot_source live; synthetic marks constructed snapshots and MUST carry stale=true, never fresh. The relay SHALL NOT let a superseded generation's snapshot overwrite a newer one.
+Every look reply SHALL carry snapshot entries with full freshness metadata (`entries_total`, `returned_entries_count`, `freshness`, `snapshot_source`, optional `stale_reason_code`, optional `snapshot_age_ms`), the adapter_generation the snapshot was read from, and stale/discontinuity flags. Entry kinds SHALL come from the one closed vocabulary {text, user, agent, cognition, invocation, update} with identical semantics for every sender; producers SHALL emit only kinds they genuinely hold, and an unknown kind SHALL refuse as a typed framing failure. Kind-specific structured data SHALL ride `entry_meta` as an opaque object. Synthetic marks constructed snapshots and MUST carry stale=true, never fresh. The relay SHALL NOT let a superseded generation's snapshot overwrite a newer one.
 
 #### Scenario: Old generation reply loses to new snapshot
 
 - **WHEN** a look reply from a replaced generation arrives after a newer generation's snapshot
 - **THEN** the relay discards the stale reply and keeps the newer snapshot
+
+#### Scenario: Structured kinds need no dialect declaration
+
+- **WHEN** an adapter answers look with user/agent/invocation entries and kind-specific data in `entry_meta`
+- **THEN** the same response shape validates as for text-only entries (kinds are per-entry data, not binding state)
 
 ### Requirement: Look schema stays streaming-compatible
 

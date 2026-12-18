@@ -421,8 +421,6 @@ impl SupervisedProcess {
         command
             .arg("--target")
             .arg(&config.target_session)
-            .arg("--profile")
-            .arg(config.profile_name())
             .arg("--executable")
             .arg(&config.executable);
         for arg in &config.args {

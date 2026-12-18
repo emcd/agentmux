@@ -66,7 +66,7 @@ library.
 
 ```bash
 cargo run --bin agentmux-adapter -- --target <session> --script <path> \
-  [--profile generic|acp] [--executable <path>] \
+  [--executable <path>] \
   [--latency <type>=<ms>]... [--max-frame-bytes <n>] \
   [--handshake-timeout-ms <n>] [--liveness-timeout-ms <n>]
 ```

@@ -273,6 +273,7 @@ mod worker_reap_tests {
                 coder_session_id: None,
                 policy_id: None,
                 environment: Vec::new(),
+                adapter: None,
             },
             authenticated_identity: None,
             on_behalf_of: None,

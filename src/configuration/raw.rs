@@ -3,7 +3,9 @@ use std::path::PathBuf;
 
 use serde::Deserialize;
 
-use super::types::{AcpChannel, NameValueEntry, TermProtocol};
+use super::types::{
+    AcpChannel, AdapterLaunchRecord, NameValueEntry, TermProtocol,
+};
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
@@ -88,6 +90,77 @@ pub(super) struct Coder {
     pub(super) target: CoderTarget,
     /// Validated coder-level environment (base merge layer).
     pub(super) environment: Vec<NameValueEntry>,
+    /// Preflight-resolved adapter launch record for supervised
+    /// profiles; `None` for adapter-less profiles and every legacy
+    /// coder normalized from `coders.toml`.
+    pub(super) adapter: Option<AdapterLaunchRecord>,
+}
+
+/// One `profiles/<id>.toml` execution profile, before validation.
+/// The filename stem is the profile id. The transport subtable and
+/// environment mirror a `[[coders]]` entry exactly; `adapter` and
+/// `[arguments]` are the supervised-launch additions.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub(super) struct RawProfileFile {
+    pub(super) format_version: u32,
+    /// Adapter registration name from `adapters.toml`. Absent keeps
+    /// the profile on the in-process driver path.
+    #[serde(default)]
+    pub(super) adapter: Option<String>,
+    #[serde(default)]
+    pub(super) tmux: Option<RawTmuxTarget>,
+    #[serde(default)]
+    pub(super) acp: Option<RawAcpTarget>,
+    #[serde(default)]
+    pub(super) pty: Option<RawPtyTarget>,
+    #[serde(default)]
+    pub(super) environment: Vec<NameValueEntry>,
+    /// Adapter-specific arguments, validated at load against the
+    /// named registration's declared keys.
+    #[serde(default)]
+    pub(super) arguments: BTreeMap<String, String>,
+}
+
+/// The `adapters.toml` registry, before validation.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub(super) struct RawAdaptersFile {
+    pub(super) format_version: u32,
+    #[serde(default)]
+    pub(super) adapters: Vec<RawAdapterRegistration>,
+}
+
+/// One registry entry: availability only — the resolved executable
+/// and its launch contract declaration, never per-session args.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub(super) struct RawAdapterRegistration {
+    pub(super) name: String,
+    /// Absolute operator-trusted executable path. XOR with `builtin`.
+    #[serde(default)]
+    pub(super) executable: Option<String>,
+    /// Shipped sibling binary name, resolved by install-dir
+    /// discovery. XOR with `executable`; never PATH-searched.
+    #[serde(default)]
+    pub(super) builtin: Option<String>,
+    #[serde(default)]
+    pub(super) protocol_major: Option<u32>,
+    /// Argument keys a profile may supply in `[arguments]`.
+    #[serde(default)]
+    pub(super) argument_keys: Vec<String>,
+    /// Declared keys a profile must supply.
+    #[serde(default)]
+    pub(super) required_argument_keys: Vec<String>,
+}
+
+/// A validated registry entry: resolved executable plus the
+/// declared launch contract preflight checks profiles against.
+#[derive(Clone, Debug)]
+pub(super) struct AdapterRegistration {
+    pub(super) executable: std::path::PathBuf,
+    pub(super) argument_keys: Vec<String>,
+    pub(super) required_argument_keys: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -245,6 +318,11 @@ pub(super) struct RawSession {
     pub(super) policy: Option<String>,
     #[serde(default)]
     pub(super) coder: Option<String>,
+    /// Execution-profile reference (`profiles/<id>.toml`), mutually
+    /// exclusive with `coder`; resolves through the same descriptor
+    /// map after legacy normalization.
+    #[serde(default)]
+    pub(super) profile: Option<String>,
     #[serde(default)]
     pub(super) coder_session_id: Option<String>,
     /// Session-level environment applied to this session's spawned child. The

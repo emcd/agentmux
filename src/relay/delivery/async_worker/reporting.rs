@@ -298,6 +298,7 @@ pub(super) fn relay_system_sender_member() -> BundleMember {
         coder_session_id: None,
         policy_id: None,
         environment: Vec::new(),
+        adapter: None,
     }
 }
 
@@ -508,6 +509,7 @@ mod tests {
             coder_session_id: None,
             policy_id: None,
             environment: Vec::new(),
+            adapter: None,
         }
     }
 
@@ -679,6 +681,7 @@ mod receipt_non_recursion_tests {
             coder_session_id: None,
             policy_id: None,
             environment: Vec::new(),
+            adapter: None,
         }
     }
 

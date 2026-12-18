@@ -26,6 +26,7 @@ fn snapshot_carries_freshness_metadata() {
         seq: 3,
         text_base64: "aGk=".to_string(),
         truncated: false,
+        entry_meta: None,
     }];
     let result = snapshot_result(&Snapshot {
         correlation_id: "c-1".to_string(),

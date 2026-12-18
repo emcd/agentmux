@@ -423,6 +423,7 @@ fn relay_wide_member(key: &AsyncWorkerKey) -> BundleMember {
         coder_session_id: None,
         policy_id: None,
         environment: Vec::new(),
+        adapter: None,
     }
 }
 

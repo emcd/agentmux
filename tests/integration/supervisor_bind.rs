@@ -12,8 +12,8 @@ use std::sync::{Arc, Barrier};
 use std::time::Duration;
 
 use agentmux::relay::{
-    AdapterProfile, AdapterSupervisorConfig, BindRefusal, FenceVerdict,
-    RetiredAdapter, Supervisor,
+    AdapterSupervisorConfig, BindRefusal, FenceVerdict, RetiredAdapter,
+    Supervisor,
 };
 
 fn binary() -> std::path::PathBuf {
@@ -58,11 +58,8 @@ fn config_for(
     target: &str,
     extra_args: Vec<String>,
 ) -> AdapterSupervisorConfig {
-    let mut config = AdapterSupervisorConfig::minimal(
-        executable.to_string(),
-        target,
-        AdapterProfile::Generic,
-    );
+    let mut config =
+        AdapterSupervisorConfig::minimal(executable.to_string(), target);
     config.args = extra_args;
     config
 }
@@ -137,7 +134,7 @@ fn wrong_target_hello_is_refused_and_torn_down() {
         &dir,
         "liar.sh",
         r#"#!/bin/sh
-printf '%s\n' '{"jsonrpc":"2.0","id":"7","method":"adapter.handshakeHello","params":{"adapter_executable":"liar","adapter_profile":"generic","target_session":"beta","protocol_major":2,"supported_minor":{"min_minor":0,"max_minor":2},"limits_proposal":{"max_frame_bytes":65536,"queue_tx_bytes":16777216,"queue_rx_bytes":16777216,"max_control_pending":32,"max_events_per_second":100,"window_seconds":1,"max_submits_in_flight":64,"max_choices_in_flight":16,"max_looks_in_flight":8,"drain_wait_ms":250},"latency_declarations":{"default":5000}}}'
+printf '%s\n' '{"jsonrpc":"2.0","id":"7","method":"adapter.handshakeHello","params":{"adapter_executable":"liar","target_session":"beta","protocol_major":2,"supported_minor":{"min_minor":0,"max_minor":2},"limits_proposal":{"max_frame_bytes":65536,"queue_tx_bytes":16777216,"queue_rx_bytes":16777216,"max_control_pending":32,"max_events_per_second":100,"window_seconds":1,"max_submits_in_flight":64,"max_choices_in_flight":16,"max_looks_in_flight":8,"drain_wait_ms":250},"latency_declarations":{"default":5000}}}'
 sleep 30
 "#,
     );
@@ -568,7 +565,7 @@ fn over_negotiated_pong_is_refused() {
     let script = script_file(
         &dir,
         "bigpong.sh",
-        "#!/bin/sh\npython3 -c 'import json; print(json.dumps({\"jsonrpc\": \"2.0\", \"id\": \"7\", \"method\": \"adapter.handshakeHello\", \"params\": {\"adapter_executable\": \"pong\", \"adapter_profile\": \"generic\", \"target_session\": \"alpha\", \"protocol_major\": 2, \"supported_minor\": {\"min_minor\": 0, \"max_minor\": 2}, \"limits_proposal\": {}, \"latency_declarations\": {\"default\": 5000}}}))'\nIFS= read -r _result\nIFS= read -r _ping\npython3 -c 'print(\"z\"*8193)'\nsleep 30\n",
+        "#!/bin/sh\npython3 -c 'import json; print(json.dumps({\"jsonrpc\": \"2.0\", \"id\": \"7\", \"method\": \"adapter.handshakeHello\", \"params\": {\"adapter_executable\": \"pong\", \"target_session\": \"alpha\", \"protocol_major\": 2, \"supported_minor\": {\"min_minor\": 0, \"max_minor\": 2}, \"limits_proposal\": {}, \"latency_declarations\": {\"default\": 5000}}}))'\nIFS= read -r _result\nIFS= read -r _ping\npython3 -c 'print(\"z\"*8193)'\nsleep 30\n",
     );
     let mut config = config_for(&script.to_string_lossy(), "alpha", vec![]);
     config.max_frame_bytes = 8192;

@@ -523,7 +523,7 @@ mod tests {
             "sh",
             &[
                 "-c",
-                r#"printf '%s\n' '{"jsonrpc":"2.0","id":"1","method":"adapter.handshakeHello","params":{"adapter_profile":"generic","protocol_major":1,"protocol_minor":0}}'; read -r line"#,
+                r#"printf '%s\n' '{"jsonrpc":"2.0","id":"1","method":"adapter.handshakeHello","params":{"protocol_major":1,"protocol_minor":0}}'; read -r line"#,
             ],
         )
         .expect("spawn stub adapter");
@@ -531,7 +531,7 @@ mod tests {
             .expect_hello(Duration::from_secs(5))
             .expect("stub emits hello");
         assert_eq!(call.wire_id, "1");
-        assert_eq!(call.params["adapter_profile"], "generic");
+        assert!(call.params.get("adapter_profile").is_none());
         double.answer_hello(
             &call,
             SupervisorDouble::hello_result("instance-1", 7),
@@ -549,7 +549,7 @@ mod tests {
             "sh",
             &[
                 "-c",
-                r#"printf '%s\n' '{"jsonrpc":"2.0","id":"1","method":"adapter.handshakeHello","params":{"adapter_profile":"generic"}}'; read -r line"#,
+                r#"printf '%s\n' '{"jsonrpc":"2.0","id":"1","method":"adapter.handshakeHello","params":{"target_session":"alpha"}}'; read -r line"#,
             ],
         )
         .expect("spawn version-less stub");
@@ -804,7 +804,7 @@ mod tests {
         let directory = tempfile::tempdir().expect("tempdir");
         let pid_file = directory.path().join("pid");
         let script = format!(
-            "echo $$ > {}; printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"method\":\"adapter.handshakeHello\",\"params\":{{\"adapter_profile\":\"generic\",\"protocol_major\":1,\"protocol_minor\":0}}}}'; printf '%s\\n' 'bogus'; exec sleep 30",
+            "echo $$ > {}; printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"method\":\"adapter.handshakeHello\",\"params\":{{\"protocol_major\":1,\"protocol_minor\":0}}}}'; printf '%s\\n' 'bogus'; exec sleep 30",
             pid_file.display()
         );
         let mut double = SupervisorDouble::spawn("sh", &["-c", &script])

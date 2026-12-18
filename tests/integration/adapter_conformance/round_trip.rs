@@ -199,7 +199,8 @@ fn base64_encode(bytes: &[u8]) -> String {
 }
 
 /// Binds one adapter child: spawns the in-tree binary, admits only the
-/// expected profile/target hello, and answers it with the supervisor
+/// expected target hello (the re-frozen wire carries no profile tag),
+/// and answers it with the supervisor
 /// binding triple on the frozen major. Returns the double plus the
 /// issued binding fields the wire params must carry.
 fn bind_adapter(
@@ -210,25 +211,18 @@ fn bind_adapter(
     generation: u64,
 ) -> (SupervisorDouble, Value) {
     let binary = env!("CARGO_BIN_EXE_agentmux-adapter");
-    let mut double = if profile == "acp" {
-        SupervisorDouble::spawn(
-            binary,
-            &["--target", target, "--script", script, "--profile", "acp"],
-        )
-    } else {
-        SupervisorDouble::spawn(
-            binary,
-            &["--target", target, "--script", script],
-        )
-    }
+    let _ = profile;
+    let mut double = SupervisorDouble::spawn(
+        binary,
+        &["--target", target, "--script", script],
+    )
     .expect("spawn reference adapter");
     let hello = double
         .expect_hello(Duration::from_secs(10))
         .expect("adapter hello arrives");
-    assert_eq!(
-        hello.params["adapter_profile"],
-        json!(profile),
-        "bound adapter speaks the arranged profile",
+    assert!(
+        hello.params.get("adapter_profile").is_none(),
+        "the re-frozen hello carries no profile tag",
     );
     assert_eq!(
         hello.params["target_session"],

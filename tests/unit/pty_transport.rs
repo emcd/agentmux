@@ -341,6 +341,7 @@ fn started_pty_running(
             coder_session_id: None,
             policy_id: None,
             environment: Vec::new(),
+            adapter: None,
         },
         PtyTargetConfiguration {
             initial_command: command.clone(),
@@ -371,6 +372,7 @@ fn started_pty_running(
                 coder_session_id: None,
                 policy_id: None,
                 environment: Vec::new(),
+                adapter: None,
             },
             choose: Arc::new(|_| ChoiceMade::Cancelled {
                 decided_by: String::new(),
@@ -625,6 +627,7 @@ fn sync_failure_mirrors_nothing_terminal() {
             coder_session_id: None,
             policy_id: None,
             environment: Vec::new(),
+            adapter: None,
         },
         PtyTargetConfiguration {
             initial_command: "/definitely/not/a/program".to_string(),
@@ -655,6 +658,7 @@ fn sync_failure_mirrors_nothing_terminal() {
                 coder_session_id: None,
                 policy_id: None,
                 environment: Vec::new(),
+                adapter: None,
             },
             choose: Arc::new(|_| ChoiceMade::Cancelled {
                 decided_by: String::new(),

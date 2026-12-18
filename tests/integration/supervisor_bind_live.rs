@@ -10,8 +10,7 @@
 use std::time::{Duration, Instant};
 
 use agentmux::relay::{
-    AdapterProfile, AdapterSupervisorConfig, BindRefusal, FenceVerdict,
-    Supervisor,
+    AdapterSupervisorConfig, BindRefusal, FenceVerdict, Supervisor,
 };
 
 fn tmux_binary() -> String {
@@ -50,11 +49,8 @@ fn config_for(
     seed: &str,
     directory: &std::path::Path,
 ) -> AdapterSupervisorConfig {
-    let mut config = AdapterSupervisorConfig::minimal(
-        executable.to_string(),
-        target,
-        AdapterProfile::Generic,
-    );
+    let mut config =
+        AdapterSupervisorConfig::minimal(executable.to_string(), target);
     config.args = vec![
         "--initial-command".to_string(),
         seed.to_string(),
