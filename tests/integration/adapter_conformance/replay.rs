@@ -440,11 +440,12 @@ mod tests {
 
     #[test]
     fn transcript_fixtures_cite_contract_requirements() {
-        use super::super::{ADAPTER_SUITES, suite_transcript_dirs};
+        use super::super::{adapter_suites, suite_transcript_dirs};
         let requirements = contract_requirements();
         let capabilities = contract_capabilities();
+        let suites = adapter_suites();
         let mut checked = 0;
-        for dir in suite_transcript_dirs(ADAPTER_SUITES) {
+        for dir in suite_transcript_dirs(&suites) {
             let directory = Path::new(dir);
             let transcripts =
                 load_transcripts(directory).expect("load transcripts");
@@ -755,9 +756,10 @@ mod tests {
     /// reference adapter without a heuristic.
     #[test]
     fn replay_transcripts_against_adapter_suites() {
-        use super::super::ADAPTER_SUITES;
-        assert!(!ADAPTER_SUITES.is_empty(), "no adapter suites to run");
-        for suite in ADAPTER_SUITES {
+        use super::super::adapter_suites;
+        let suites = adapter_suites();
+        assert!(!suites.is_empty(), "no adapter suites to run");
+        for suite in &suites {
             let directory = Path::new(suite.transcripts);
             let transcripts =
                 load_transcripts(directory).expect("load transcripts");
@@ -777,38 +779,31 @@ mod tests {
         }
     }
 
-    /// The matrix split, pinned without a live binary: the reference
-    /// suite is the existing transcripts (choice-shaped included); a
-    /// live suite selects only live-shaped fixtures — no `--script`
-    /// spawn arg, no adapter-originated choice expectations. Live
-    /// fixtures carry the same citation fields, checked here against
-    /// the frozen contract lists.
+    /// The matrix split, pinned on the registry itself: the reference
+    /// suite carries the choice-shaped transcripts; every live suite
+    /// selects only live-shaped fixtures — no `--script` spawn arg, no
+    /// adapter-originated choice expectations. Live fixtures carry
+    /// the same citation fields, checked here against the frozen
+    /// contract lists.
     #[test]
     fn suite_selection_splits_reference_from_live() {
-        use super::super::{
-            ADAPTER_SUITES, AdapterSuite, suite_transcript_dirs,
-        };
-        // A test-only live suite descriptor exercises the same
-        // directory-selection path the gate and the lint share, with
-        // no live binary required: selection is data, execution is
-        // separate.
-        let live = AdapterSuite {
-            name: "live-sample",
-            binary: "sh",
-            transcripts: "tests/fixtures/adapter/transcripts-live-sample",
-        };
-        let suites = [ADAPTER_SUITES[0], live];
-        let dirs: Vec<&str> = suite_transcript_dirs(&suites).collect();
-        assert_eq!(
-            dirs,
-            [
-                "tests/fixtures/adapter/transcripts",
-                "tests/fixtures/adapter/transcripts-live-sample",
-            ],
-            "shared selection resolves each suite to its own fixtures",
+        use super::super::{adapter_suites, suite_transcript_dirs};
+        // Selection is the shared registry path: the gate and the
+        // lint both resolve suite directories through it, so the
+        // pin asserts exactly what the runners will load.
+        let suites = adapter_suites();
+        assert!(
+            suites.iter().any(|suite| suite.name == "reference"),
+            "reference suite is registered",
         );
-        let transcripts =
-            load_transcripts(Path::new(dirs[0])).expect("load reference");
+        let dirs: Vec<&str> = suite_transcript_dirs(&suites).collect();
+        let reference_dir = dirs
+            .iter()
+            .copied()
+            .find(|dir| dir.ends_with("/transcripts"))
+            .expect("reference suite directory resolves");
+        let transcripts = load_transcripts(Path::new(reference_dir))
+            .expect("load reference");
         assert!(
             !transcripts.is_empty(),
             "reference suite keeps its transcripts",
@@ -828,50 +823,67 @@ mod tests {
             }),
             "reference suite still covers choice-shaped transcripts",
         );
-        let live_transcripts =
-            load_transcripts(Path::new(dirs[1])).expect("load live sample");
-        assert!(
-            !live_transcripts.is_empty(),
-            "live sample suite is not empty",
-        );
         let requirements = contract_requirements();
         let capabilities = contract_capabilities();
-        for (name, transcript) in &live_transcripts {
+        let live_suites: Vec<_> = suites
+            .iter()
+            .filter(|suite| suite.name != "reference")
+            .collect();
+        assert!(
+            live_suites.iter().any(|suite| suite.name == "tmux"),
+            "tmux suite is registered unconditionally",
+        );
+        #[cfg(feature = "pty")]
+        assert!(
+            live_suites.iter().any(|suite| suite.name == "pty"),
+            "pty suite is registered under the pty feature",
+        );
+        for suite in live_suites {
+            let live_transcripts =
+                load_transcripts(Path::new(suite.transcripts))
+                    .expect("load live suite");
             assert!(
-                !transcript
-                    .spawn
-                    .args
-                    .iter()
-                    .any(|argument| argument == "--script"),
-                "{name}: live-shaped fixture seeds through spawn args, not a TOML script",
+                !live_transcripts.is_empty(),
+                "live suite {} is not empty",
+                suite.name,
             );
-            assert!(
-                !transcript.frames.iter().any(|step| {
-                    matches!(
-                        step,
-                        Step::Expect { expect, .. }
-                        if expect
-                            .get("method")
-                            .and_then(Value::as_str)
-                            == Some("adapter.requestChoice")
-                    )
-                }),
-                "{name}: live-shaped fixture expects no adapter-originated choice",
-            );
-            assert!(
-                requirements
-                    .iter()
-                    .any(|title| title == &transcript.requirement),
-                "{name}: requirement {:?} is not a frozen-contract requirement",
-                transcript.requirement,
-            );
-            assert!(
-                capabilities
-                    .iter()
-                    .any(|stem| stem == &transcript.capability),
-                "{name}: capability {:?} is not a frozen-contract spec",
-                transcript.capability,
-            );
+            for (name, transcript) in &live_transcripts {
+                assert!(
+                    !transcript
+                        .spawn
+                        .args
+                        .iter()
+                        .any(|argument| argument == "--script"),
+                    "{name}: live-shaped fixture seeds through spawn args, not a TOML script",
+                );
+                assert!(
+                    !transcript.frames.iter().any(|step| {
+                        matches!(
+                            step,
+                            Step::Expect { expect, .. }
+                            if expect
+                                .get("method")
+                                .and_then(Value::as_str)
+                                == Some("adapter.requestChoice")
+                        )
+                    }),
+                    "{name}: live-shaped fixture expects no adapter-originated choice",
+                );
+                assert!(
+                    requirements
+                        .iter()
+                        .any(|title| title == &transcript.requirement),
+                    "{name}: requirement {:?} is not a frozen-contract requirement",
+                    transcript.requirement,
+                );
+                assert!(
+                    capabilities
+                        .iter()
+                        .any(|stem| stem == &transcript.capability),
+                    "{name}: capability {:?} is not a frozen-contract spec",
+                    transcript.capability,
+                );
+            }
         }
     }
 }

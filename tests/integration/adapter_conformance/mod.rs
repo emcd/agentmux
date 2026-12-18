@@ -12,10 +12,10 @@
 //! stays a draft until the canonical decide operation lands. The
 //! citation lint lives with the replay driver and runs with the fixtures.
 //! No MCP request/response shape appears in any case. The gate runs a
-//! binary x suite matrix (`ADAPTER_SUITES`): the reference suite is
-//! the only entry until the per-transport binaries land, and each
-//! suite names its own fixture directory — no heuristic decides where
-//! a transcript runs.
+//! binary x suite matrix (`adapter_suites`): the reference oracle plus
+//! one live suite per shipping transport adapter, each suite naming
+//! its own fixture directory — no heuristic decides where a
+//! transcript runs.
 
 mod harness;
 mod replay;
@@ -60,9 +60,8 @@ pub(crate) const PROMOTED_CASES: &[&str] =
 /// One adapter program plus the transcript suite that gates it: the
 /// binary to spawn and the fixture directory to replay through it.
 /// Suites are explicit in this table — no heuristic decides where a
-/// fixture runs. The existing suite defaults to the reference
-/// adapter; each live lane gets its own suite directory when its
-/// binary lands.
+/// fixture runs. The reference suite carries the scripted oracle
+/// fixtures; each live lane carries its own suite directory.
 #[derive(Clone, Copy)]
 pub(crate) struct AdapterSuite {
     pub(crate) name: &'static str,
@@ -70,16 +69,45 @@ pub(crate) struct AdapterSuite {
     pub(crate) transcripts: &'static str,
 }
 
-/// Adapter suites the conformance gate runs. The reference suite is
-/// the only entry until the per-transport binaries land; adding a
-/// suite (binary plus fixture directory) extends the matrix without
-/// touching the driver. Binary paths resolve at compile time: each
-/// adapter ships as a bin target beside the test.
-pub(crate) const ADAPTER_SUITES: &[AdapterSuite] = &[AdapterSuite {
+/// The deterministic reference oracle's suite: scripted fixtures,
+/// adopted by every other candidate's matrix runs as the frozen
+/// expectation of record.
+const REFERENCE_SUITE: AdapterSuite = AdapterSuite {
     name: "reference",
     binary: env!("CARGO_BIN_EXE_agentmux-adapter"),
     transcripts: "tests/fixtures/adapter/transcripts",
-}];
+};
+
+/// The live tmux adapter's suite: real-pane fixtures seeded through
+/// spawn args.
+const TMUX_SUITE: AdapterSuite = AdapterSuite {
+    name: "tmux",
+    binary: env!("CARGO_BIN_EXE_agentmux-adapter-tmux"),
+    transcripts: "tests/fixtures/adapter/transcripts-tmux",
+};
+
+/// The live pty adapter's suite. The binary requires the `pty`
+/// feature, so its entry joins the matrix only under it.
+#[cfg(feature = "pty")]
+const PTY_SUITE: AdapterSuite = AdapterSuite {
+    name: "pty",
+    binary: env!("CARGO_BIN_EXE_agentmux-adapter-pty"),
+    transcripts: "tests/fixtures/adapter/transcripts-pty",
+};
+
+/// The adapter suites the conformance gate runs right now.
+/// Registering a lane means adding its line here; the ACP entry
+/// joins the same way when its binary lands. Binary paths resolve
+/// at compile time: each adapter ships as a bin target beside the
+/// test, and feature-gated binaries contribute their entry only
+/// under the matching feature.
+pub(crate) fn adapter_suites() -> Vec<AdapterSuite> {
+    #[allow(unused_mut)]
+    let mut suites = vec![REFERENCE_SUITE, TMUX_SUITE];
+    #[cfg(feature = "pty")]
+    suites.push(PTY_SUITE);
+    suites
+}
 
 /// Fixture directories the suite loads, driven by the same matrix
 /// the replay gate runs: every registered suite's transcripts. The
