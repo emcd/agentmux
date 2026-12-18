@@ -423,27 +423,50 @@ impl SupervisorDouble {
         std::mem::take(&mut self.transcript)
     }
 
-    /// Closes the write end, kills if still alive past `grace`, and
-    /// reaps within a further bound. Teardown is polled explicitly
-    /// with bounds throughout: it never blocks on a child that
-    /// ignores EOF, and never trusts an un-reaped wait.
+    /// Closes stdin, waits out `grace` for cooperative exit, then
+    /// escalates TERM (another `grace`) and finally KILL, reaping
+    /// within a further bound. Teardown is polled explicitly with
+    /// bounds throughout: it never blocks on a child that ignores
+    /// EOF, and never trusts an un-reaped wait. Live adapters get
+    /// their cleanup chance on every path — EOF first, TERM second,
+    /// force only last — because a hard kill can leave fixture
+    /// processes (a tmux server, a pane) behind the gate.
     fn teardown(&mut self, grace: Duration) {
         self.stdin = None;
-        let deadline = Instant::now() + grace;
-        loop {
-            match self.child.try_wait() {
-                Ok(Some(_)) => break,
-                Ok(None) => {
-                    if Instant::now() >= deadline {
-                        break;
-                    }
-                    thread::sleep(Duration::from_millis(10));
-                },
-                Err(_) => break,
-            }
+        if self.wait_bounded(grace) {
+            return;
+        }
+        self.signal(libc::SIGTERM);
+        if self.wait_bounded(grace) {
+            return;
         }
         let _ = self.child.kill();
         self.reap();
+    }
+
+    /// Polls for child exit within `bound`. True when the child has
+    /// exited (or errored beyond waiting).
+    fn wait_bounded(&mut self, bound: Duration) -> bool {
+        let deadline = Instant::now() + bound;
+        loop {
+            match self.child.try_wait() {
+                Ok(Some(_)) | Err(_) => return true,
+                Ok(None) => {
+                    if Instant::now() >= deadline {
+                        return false;
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                },
+            }
+        }
+    }
+
+    /// Sends `signal` to the child process when it still has a pid.
+    /// Best-effort: teardown stays infallible.
+    fn signal(&self, signal: libc::c_int) {
+        unsafe {
+            libc::kill(self.child.id() as libc::pid_t, signal);
+        }
     }
 
     /// Reaps the child within a fixed bound, ignoring the outcome.
@@ -468,13 +491,19 @@ impl Drop for SupervisorDouble {
     /// Reaps the child on every path, including early returns and
     /// panics: the runner's mismatch exits all drop the double, so a
     /// defective adapter can never leave a live child behind the
-    /// test. Bounded and infallible by construction.
+    /// test. Bounded and infallible by construction. The same
+    /// cooperative-before-force escalation runs here: a mismatch
+    /// drop must give a live adapter its EOF/TERM cleanup chance,
+    /// not SIGKILL it mid-cleanup.
     fn drop(&mut self) {
-        self.stdin = None;
-        let _ = self.child.kill();
-        self.reap();
+        self.teardown(DROP_TEARDOWN_GRACE);
     }
 }
+
+/// Per-stage bound for the drop-path shutdown escalation. Long
+/// enough for a live adapter's pane/session cleanup, short enough
+/// that a stuck child cannot hang the gate.
+const DROP_TEARDOWN_GRACE: Duration = Duration::from_secs(2);
 
 #[cfg(test)]
 mod tests {
@@ -618,14 +647,87 @@ mod tests {
     }
 
     #[test]
-    fn kill_escalation_reaps_a_child_that_ignores_eof() {
-        let double = SupervisorDouble::spawn("sh", &["-c", "exec sleep 30"])
-            .expect("spawn sleeper stub");
+    fn kill_escalation_reaps_a_child_that_ignores_eof_and_term() {
+        // Single-process stub that ignores both EOF and TERM, so only
+        // the force stage can reap it: the escalation must reach KILL.
+        let double = SupervisorDouble::spawn(
+            "python3",
+            &[
+                "-c",
+                "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(30)",
+            ],
+        )
+        .expect("spawn term-ignoring stub");
         let started = Instant::now();
         let transcript =
             double.disconnect_with_grace(Duration::from_millis(100));
         assert!(transcript.is_empty());
+        assert!(
+            started.elapsed() >= Duration::from_millis(200),
+            "EOF and TERM stages both elapsed before force"
+        );
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    /// A drop on a mismatch-shaped flow gives a live child its TERM
+    /// cleanup chance before any force: the single-process stub
+    /// records the TERM and exits cleanly, the marker must exist
+    /// after the drop, and the recorded pid must be gone. Without
+    /// the escalation the child would be SIGKILLed and the marker
+    /// would never be written; a background-helper stub could also
+    /// orphan its helper, so the stub is one Python process that
+    /// never reads stdin (an EOF-reading stub would exit cooperatively
+    /// before TERM could arrive).
+    #[test]
+    fn dropped_double_terms_a_live_child_before_force() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let pid_file = directory.path().join("pid");
+        let term_file = directory.path().join("termed");
+        let script = format!(
+            "import os, signal, sys, time\n\
+             def on_term(signum, frame):\n\
+             \x20   open({term_file:?}, 'w').write('termed')\n\
+             \x20   sys.exit(0)\n\
+             signal.signal(signal.SIGTERM, on_term)\n\
+             open({pid_file:?}, 'w').write(str(os.getpid()))\n\
+             print('{{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"method\":\"adapter.handshakeHello\",\"params\":{{\"adapter_profile\":\"generic\",\"protocol_major\":1,\"protocol_minor\":0}}}}', flush=True)\n\
+             time.sleep(30)\n",
+            term_file = term_file.display().to_string(),
+            pid_file = pid_file.display().to_string(),
+        );
+        let mut double = SupervisorDouble::spawn("python3", &["-c", &script])
+            .expect("spawn term-trapping stub");
+        let call = double
+            .expect_hello(Duration::from_secs(5))
+            .expect("stub emits hello");
+        let pid: i32 = std::fs::read_to_string(&pid_file)
+            .expect("pid file written")
+            .trim()
+            .parse()
+            .expect("pid parses");
+        double.answer_hello(
+            &call,
+            SupervisorDouble::hello_result("instance-1", 7),
+        );
+        // Mismatch-shaped exit: drop without disconnect, as the
+        // runner does on a failed assertion.
+        drop(double);
+        let end = Instant::now() + Duration::from_secs(5);
+        loop {
+            if term_file.exists() {
+                break;
+            }
+            if Instant::now() >= end {
+                panic!("stub never recorded its TERM cleanup");
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        let gone = unsafe {
+            libc::kill(pid, 0) != 0
+                && std::io::Error::last_os_error().raw_os_error()
+                    == Some(libc::ESRCH)
+        };
+        assert!(gone, "stub process still alive after drop cleanup");
     }
 
     #[test]

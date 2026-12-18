@@ -2,11 +2,12 @@
 
 Contract-derived supervisor-side frame scripts, replayed through the
 harness double (`super::replay`) against one adapter per suite. The
-gate runs a binary x suite matrix (`ADAPTER_SUITES` in the suite
+gate runs a binary x suite matrix (`adapter_suites()` in the suite
 root): the reference suite replays every transcript here, and each
-live adapter gets its own fixture directory when its binary lands
-(choice-shaped transcripts stay reference-only that way, with no
-heuristic to maintain).
+live adapter replays its own fixture directory (tmux unconditionally,
+pty under the `pty` feature — its binary requires it; choice-shaped
+transcripts stay reference-only that way, with no heuristic to
+maintain).
 Each file names its requirement plus capability file; `limit` carries
 the Tier-2 payload-richness wording where it applies, else null.
 
