@@ -158,17 +158,13 @@ impl GenerationFence for AdapterFence {
 
 #[cfg(test)]
 mod tests {
-    use super::super::config::{AdapterProfile, AdapterSupervisorConfig};
+    use super::super::config::AdapterSupervisorConfig;
     use super::super::process::SignalOutcome;
     use super::super::process::{LaunchOutcome, SupervisedProcess};
     use super::*;
 
     fn spawn_true() -> SupervisedProcess {
-        let config = AdapterSupervisorConfig::minimal(
-            "true",
-            "alpha",
-            AdapterProfile::Generic,
-        );
+        let config = AdapterSupervisorConfig::minimal("true", "alpha");
         match SupervisedProcess::spawn(&config) {
             LaunchOutcome::Launched(child) => child,
             LaunchOutcome::Refused(failure) => {

@@ -1,12 +1,10 @@
 //! Supervisor launch mapping for the dedicated live adapters.
 //!
 //! The supervisor composes the child argv as
-//! `<executable> --target <session> --profile <name> --executable
-//! <exe>` followed by `AdapterSupervisorConfig::args` — these
+//! `<executable> --target <session> --executable <exe>`
+//! followed by `AdapterSupervisorConfig::args` — these
 //! builders produce exactly that config for each transport: the
-//! executable the operator named, profile `generic` (the only
-//! dialect either binary speaks; `--profile tmux` refuses at
-//! startup), and the transport argv in `args`:
+//! executable the operator named and the transport argv in `args`:
 //! `--initial-command <cmd>` always, `--directory <dir>` when
 //! given, and for pty `--term-protocol/--cols/--rows` when given.
 //! Absent optionals are simply not emitted — the binaries own
@@ -20,7 +18,7 @@
 //! changes it in lockstep with the binaries' parsers. On
 //! composition the dispatcher retains its own policy fields
 //! (notably `payload_sweep_required=true` for both transports);
-//! these builders supply executable/profile/argv only.
+//! these builders supply executable/argv only.
 //!
 //! Directory inputs are `&str`, never `&Path`: argv elements are
 //! strings, and a lossy `Path::display()` conversion of a
@@ -29,7 +27,7 @@
 //! path must reject it BEFORE calling — never lossy-convert,
 //! and never drop it to absent/default.
 
-use crate::relay::{AdapterProfile, AdapterSupervisorConfig};
+use crate::relay::AdapterSupervisorConfig;
 
 /// Builds the supervisor config for one `agentmux-adapter-pty`
 /// instance serving `target_session` with `initial_command`
@@ -61,12 +59,8 @@ pub fn build_supervisor_config_pty(
         args.push("--rows".to_string());
         args.push(rows.to_string());
     }
-    AdapterSupervisorConfig::minimal(
-        executable,
-        target_session,
-        AdapterProfile::Generic,
-    )
-    .with_args(args)
+    AdapterSupervisorConfig::minimal(executable, target_session)
+        .with_args(args)
 }
 
 /// Builds the supervisor config for one `agentmux-adapter-tmux`
@@ -84,12 +78,8 @@ pub fn build_supervisor_config_tmux(
         args.push("--directory".to_string());
         args.push(directory.to_string());
     }
-    AdapterSupervisorConfig::minimal(
-        executable,
-        target_session,
-        AdapterProfile::Generic,
-    )
-    .with_args(args)
+    AdapterSupervisorConfig::minimal(executable, target_session)
+        .with_args(args)
 }
 
 impl AdapterSupervisorConfig {
@@ -119,7 +109,6 @@ mod tests {
         );
         assert_eq!(config.executable, "/opt/agentmux-adapter-pty");
         assert_eq!(config.target_session, "seat-1");
-        assert_eq!(config.profile, AdapterProfile::Generic);
         assert_eq!(
             config.args,
             [
@@ -172,7 +161,6 @@ mod tests {
             "seed.sh",
             None,
         );
-        assert_eq!(config.profile, AdapterProfile::Generic);
         assert_eq!(config.args, ["--initial-command", "seed.sh"]);
         assert!(config.validate().is_ok());
     }

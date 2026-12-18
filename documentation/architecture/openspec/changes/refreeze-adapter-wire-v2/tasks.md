@@ -2,8 +2,8 @@
 
 - [x] 1.1 Amend `add-agent-adapter-contract` specs: wire-schema (remove `adapter_profile`, tag-present refusal, unified kind vocabulary, entry_meta contract), choice-rpc (correlation-only routing, native id adapter-local), look-poll (one kind vocabulary, honesty rule), lifecycle-handshake (neutral events only), supervision (launch identity from registration).
 - [x] 1.2 Sweep `add-supervised-adapter-delivery` proposal/design/spec/tasks for the same claims (profile tag, `[coders.<id>.adapter]` schema) and supersede with profiles/registry shape.
-- [ ] 1.3 Supervisor: retire `AdapterProfile` pinning and the `--profile` launch flag; hello validation drops profile (unknown field refuses); executable identity from registration only.
-- [ ] 1.4 Reference adapter + conformance matrix: emit unified kinds, refuse tag-carrying hellos in fixtures, skew/refusal matrix green.
+- [x] 1.3 Supervisor: retire `AdapterProfile` pinning and the `--profile` launch flag; hello validation drops profile (unknown field refuses); executable identity from registration only.
+- [x] 1.4 Reference adapter + conformance matrix: emit unified kinds, refuse tag-carrying hellos in fixtures, skew/refusal matrix green.
 
 ## 2. Profiles and registry configuration
 

@@ -25,7 +25,6 @@ pub struct Binding {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PinnedLaunch {
     pub target_session: String,
-    pub adapter_profile: String,
     pub adapter_executable: String,
 }
 

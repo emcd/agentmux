@@ -122,30 +122,11 @@ fn missing_latency_declarations_refuse() {
     assert!(error.to_string().contains("latency declarations"));
 }
 
-/// Unknown profiles refuse before any wire traffic.
-#[test]
-fn unknown_profile_refuses_hello() {
-    let pinned = PinnedLaunch {
-        target_session: "seat-1".to_string(),
-        adapter_profile: "tmux".to_string(),
-        adapter_executable: "agentmux-adapter".to_string(),
-    };
-    let offer = VersionOffer {
-        major: 2,
-        min_minor: 0,
-        max_minor: 0,
-    };
-    let error = hello_request(&pinned, &offer, &proposal())
-        .expect_err("profile must be known");
-    assert!(error.to_string().contains("tmux"));
-}
-
 /// The hello request carries launch inputs and the version offer.
 #[test]
 fn hello_request_carries_launch_inputs() {
     let pinned = PinnedLaunch {
         target_session: "seat-1".to_string(),
-        adapter_profile: "generic".to_string(),
         adapter_executable: "agentmux-adapter".to_string(),
     };
     let offer = VersionOffer {
@@ -154,9 +135,12 @@ fn hello_request_carries_launch_inputs() {
         max_minor: 1,
     };
     let request = hello_request(&pinned, &offer, &proposal())
-        .expect("generic profile is known");
+        .expect("hello builds from pinned inputs");
     assert_eq!(request["target_session"], "seat-1");
-    assert_eq!(request["adapter_profile"], "generic");
+    assert!(
+        request.get("adapter_profile").is_none(),
+        "the re-frozen hello carries no profile tag"
+    );
     assert_eq!(request["protocol_major"], 2);
     assert_eq!(
         request["latency_declarations"]["default"], 5_000,

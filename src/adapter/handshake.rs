@@ -111,7 +111,6 @@ pub enum HandshakeError {
     MissingLatencyDeclarations,
     InvalidLimit { field: String, reason: String },
     MalformedResult { reason: String },
-    UnknownProfile { profile: String },
 }
 
 impl Display for HandshakeError {
@@ -140,9 +139,6 @@ impl Display for HandshakeError {
             },
             Self::MalformedResult { reason } => {
                 write!(formatter, "malformed hello result: {reason}")
-            },
-            Self::UnknownProfile { profile } => {
-                write!(formatter, "unknown adapter profile {profile}")
             },
         }
     }
@@ -396,29 +392,24 @@ pub fn validate_limits(
 }
 
 /// Builds the `adapter.handshakeHello` request params from pinned
-/// launch inputs, the version offer, and the limits proposal. Only the
-/// `generic` and `acp` profiles exist; anything else refuses before
-/// any wire traffic.
+/// launch inputs, the version offer, and the limits proposal. The
+/// re-frozen wire carries no profile declaration: launch identity
+/// comes from the supervisor's trusted launch, never from hello text.
 ///
 /// # Errors
 ///
-/// Returns [`HandshakeError::UnknownProfile`] for any other profile.
+/// Hello construction from pinned inputs cannot fail; the result
+/// shape is kept so callers' error plumbing stays uniform.
 pub fn hello_request(
     pinned: &PinnedLaunch,
     offer: &VersionOffer,
     proposal: &LimitsProposal,
 ) -> Result<Value, HandshakeError> {
-    if pinned.adapter_profile != "generic" && pinned.adapter_profile != "acp" {
-        return Err(HandshakeError::UnknownProfile {
-            profile: pinned.adapter_profile.clone(),
-        });
-    }
     Ok(json!({
         "protocol_major": offer.major,
         "protocol_minor": offer.max_minor,
         "target_session": pinned.target_session,
         "adapter_executable": pinned.adapter_executable,
-        "adapter_profile": pinned.adapter_profile,
         "supported_minor": {
             "min_minor": offer.min_minor,
             "max_minor": offer.max_minor,
@@ -447,7 +438,6 @@ impl Adapter<'_> {
     ) -> Result<(), ()> {
         let pinned = PinnedLaunch {
             target_session: self.config.target_session.clone(),
-            adapter_profile: self.config.profile.clone(),
             adapter_executable: self.config.executable.clone(),
         };
         let request =
@@ -677,7 +667,6 @@ mod install_tests {
         latency.insert("text".to_string(), 5_000);
         AdapterConfig {
             executable: "agentmux-adapter".to_string(),
-            profile: "generic".to_string(),
             target_session: "seat-1".to_string(),
             offer: VersionOffer {
                 major: 2,

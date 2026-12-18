@@ -788,6 +788,7 @@ impl TmuxBackend {
                         seq: index as u64 + 1,
                         text,
                         truncated: false,
+                        entry_meta: None,
                     })
                     .collect(),
             ),

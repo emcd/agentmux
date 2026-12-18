@@ -100,12 +100,12 @@ pub(crate) use self::runtime_domains::{
 };
 pub use self::stream::second_claim_is_live_conflict_for_testing;
 pub use self::supervisor::{
-    AdapterFence, AdapterProfile, AdapterSupervisorConfig, BindOutcome,
-    BindRefusal, BoundAdapter, HandshakeSelection, HelloProposal,
-    InflightBounds, LaunchOutcome, LifecycleEvent, PackingDeclaration,
-    RetiredAdapter, SelectedLimits, SignalOutcome, SupervisedProcess,
-    SupervisionPolicy, Supervisor, TransportFailure, Watchdog,
-    classify_spawn_error, evaluate_hello,
+    AdapterFence, AdapterSupervisorConfig, BindOutcome, BindRefusal,
+    BoundAdapter, HandshakeSelection, HelloProposal, InflightBounds,
+    LaunchOutcome, LifecycleEvent, PackingDeclaration, RetiredAdapter,
+    SelectedLimits, SignalOutcome, SupervisedProcess, SupervisionPolicy,
+    Supervisor, TransportFailure, Watchdog, classify_spawn_error,
+    evaluate_hello,
 };
 pub use self::watcher::{BundleWatcher, spawn_bundle_watcher};
 #[doc(hidden)]

@@ -16,8 +16,8 @@
 use serde::{Deserialize, Serialize};
 
 use super::config::{
-    AdapterProfile, AdapterSupervisorConfig, SUPERVISOR_MINOR_MAX,
-    SUPERVISOR_MINOR_MIN, SUPERVISOR_PROTOCOL_MAJOR,
+    AdapterSupervisorConfig, SUPERVISOR_MINOR_MAX, SUPERVISOR_MINOR_MIN,
+    SUPERVISOR_PROTOCOL_MAJOR,
 };
 use super::failures::TransportFailure;
 
@@ -27,13 +27,17 @@ use super::failures::TransportFailure;
 /// post-selection traffic may use the negotiated bound.
 pub(crate) const BOOTSTRAP_MAX_FRAME_BYTES: u64 = 65_536;
 
-/// The adapter's hello, as the supervisor reads it.
+/// The adapter's hello, as the supervisor reads it. Unknown fields
+/// refuse the shape match: the re-frozen wire carries no profile tag,
+/// and a hello still carrying one fails here as a typed framing
+/// failure rather than binding under a permissive parse.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct HelloProposal {
     pub adapter_executable: Option<String>,
-    pub adapter_profile: Option<String>,
     pub target_session: Option<String>,
     pub protocol_major: Option<u32>,
+    pub protocol_minor: Option<u16>,
     pub supported_minor: Option<MinorWindow>,
     pub limits_proposal: Option<LimitsProposal>,
     pub latency_declarations: Option<std::collections::HashMap<String, u64>>,
@@ -137,28 +141,6 @@ pub fn evaluate_hello(
             ),
             terminate_child: true,
         };
-    }
-    let Some(profile_text) = hello.adapter_profile.as_deref() else {
-        return refused(TransportFailure::framing(
-            "hello missing adapter_profile",
-            None,
-        ));
-    };
-    let Some(profile) = AdapterProfile::parse(profile_text) else {
-        return refused(TransportFailure::negotiation(
-            format!("unknown adapter profile {profile_text:?}"),
-            None,
-        ));
-    };
-    if profile != config.profile {
-        return refused(TransportFailure::negotiation(
-            format!(
-                "profile {:?} does not match supervised {:?}",
-                profile.name(),
-                config.profile.name()
-            ),
-            None,
-        ));
     }
     if hello
         .adapter_executable
@@ -347,23 +329,18 @@ pub(crate) fn validate_hello_envelope(
 
 #[cfg(test)]
 mod tests {
-    use super::super::config::AdapterProfile;
     use super::*;
 
     fn config() -> AdapterSupervisorConfig {
-        AdapterSupervisorConfig::minimal(
-            "/bin/agentmux-adapter",
-            "alpha",
-            AdapterProfile::Acp,
-        )
+        AdapterSupervisorConfig::minimal("/bin/agentmux-adapter", "alpha")
     }
 
     fn hello() -> HelloProposal {
         HelloProposal {
             adapter_executable: Some("/bin/agentmux-adapter".to_string()),
-            adapter_profile: Some("acp".to_string()),
             target_session: Some("alpha".to_string()),
             protocol_major: Some(2),
+            protocol_minor: Some(2),
             supported_minor: Some(MinorWindow {
                 min_minor: 0,
                 max_minor: 2,
@@ -463,12 +440,12 @@ mod tests {
     }
 
     #[test]
-    fn wrong_target_wins_over_bad_profile() {
+    fn wrong_target_wins_over_other_faults() {
         // Target is checked first: even a simultaneously broken
         // hello still refuses as scope with termination.
         let mut hello = hello();
         hello.target_session = Some("beta".to_string());
-        hello.adapter_profile = Some("tmux".to_string());
+        hello.protocol_major = Some(9);
         match evaluate_hello(&config(), "alpha", &hello) {
             BindOutcome::Refused {
                 failure,
@@ -496,15 +473,23 @@ mod tests {
     }
 
     #[test]
-    fn unknown_profile_refuses() {
-        let mut hello = hello();
-        hello.adapter_profile = Some("tmux".to_string());
-        match evaluate_hello(&config(), "alpha", &hello) {
-            BindOutcome::Refused { failure, .. } => {
-                assert_eq!(failure.code, "relay.negotiation")
-            },
-            BindOutcome::Bound(_) => panic!("unknown profile must refuse"),
-        }
+    fn tag_present_hello_refuses_the_shape_match() {
+        // The re-frozen wire carries no profile tag: a hello still
+        // carrying one fails the params shape match (unknown field)
+        // instead of binding under a permissive parse.
+        let params = serde_json::json!({
+            "adapter_executable": "/bin/agentmux-adapter",
+            "adapter_profile": "acp",
+            "target_session": "alpha",
+            "protocol_major": 2,
+            "supported_minor": {"min_minor": 0, "max_minor": 2},
+            "limits_proposal": {},
+            "latency_declarations": {"default": 5000},
+        });
+        assert!(
+            serde_json::from_value::<HelloProposal>(params).is_err(),
+            "tag-present hello must refuse typed framing"
+        );
     }
 
     #[test]

@@ -1,38 +1,13 @@
 //! Executable adapter configuration and its validation.
 //!
 //! One supervised adapter is one config: the executable to launch,
-//! the target session it serves, the adapter profile it speaks, and
+//! the target session it serves, and
 //! every timeout and bound the supervisor enforces. Ranges and
 //! defaults are the contract's negotiation table; validation rejects
 //! out-of-range knobs with typed negotiation failures before any
 //! child exists.
 
 use super::failures::TransportFailure;
-
-/// Which adapter profile the child speaks. Closed: extension needs a
-/// contract revision, never a smuggled string.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AdapterProfile {
-    Acp,
-    Generic,
-}
-
-impl AdapterProfile {
-    pub(crate) fn parse(text: &str) -> Option<Self> {
-        match text {
-            "acp" => Some(Self::Acp),
-            "generic" => Some(Self::Generic),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn name(self) -> &'static str {
-        match self {
-            Self::Acp => "acp",
-            Self::Generic => "generic",
-        }
-    }
-}
 
 /// Supervisor protocol major this relay speaks. Binding requires
 /// major equality; the number follows the frozen contract's current
@@ -56,8 +31,6 @@ pub struct AdapterSupervisorConfig {
     /// traffic naming any other target through this instance is a
     /// typed scope failure.
     pub target_session: String,
-    /// Adapter profile the child speaks.
-    pub profile: AdapterProfile,
     /// Whether Positive cessation additionally requires the
     /// payload sweep. Set for deployments whose payloads may
     /// daemonize out of the process group while shedding every
@@ -98,19 +71,17 @@ pub struct AdapterSupervisorConfig {
 }
 
 impl AdapterSupervisorConfig {
-    /// Minimal config: executable + target + profile, every knob at
+    /// Minimal config: executable + target, every knob at
     /// its contract default. Callers tighten from here.
     pub fn minimal(
         executable: impl Into<String>,
         target_session: impl Into<String>,
-        profile: AdapterProfile,
     ) -> Self {
         Self {
             executable: executable.into(),
             args: Vec::new(),
             env: Vec::new(),
             target_session: target_session.into(),
-            profile,
             payload_sweep_required: false,
             handshake_timeout_ms: 30_000,
             peer_liveness_timeout_ms: 60_000,
@@ -129,16 +100,6 @@ impl AdapterSupervisorConfig {
             drain_wait_ms: 250,
             max_retained_write_ids: 1024,
         }
-    }
-
-    /// Profile parsed from the closed vocabulary, for callers holding
-    /// the raw string.
-    pub fn parse_profile(text: &str) -> Option<AdapterProfile> {
-        AdapterProfile::parse(text)
-    }
-
-    pub fn profile_name(&self) -> &'static str {
-        self.profile.name()
     }
 
     /// Rejects out-of-range knobs with typed negotiation failures
@@ -260,11 +221,7 @@ mod tests {
     use super::*;
 
     fn config() -> AdapterSupervisorConfig {
-        AdapterSupervisorConfig::minimal(
-            "/bin/agentmux-adapter",
-            "alpha",
-            AdapterProfile::Acp,
-        )
+        AdapterSupervisorConfig::minimal("/bin/agentmux-adapter", "alpha")
     }
 
     #[test]
@@ -319,22 +276,5 @@ mod tests {
         let mut high = config();
         high.handshake_timeout_ms = 120_001;
         assert!(high.validate().is_err());
-    }
-
-    #[test]
-    fn profile_vocabulary_is_closed() {
-        assert_eq!(
-            AdapterSupervisorConfig::parse_profile("acp"),
-            Some(AdapterProfile::Acp)
-        );
-        assert_eq!(
-            AdapterSupervisorConfig::parse_profile("generic"),
-            Some(AdapterProfile::Generic)
-        );
-        assert_eq!(
-            AdapterSupervisorConfig::parse_profile("tmux"),
-            None,
-            "extension needs a contract revision",
-        );
     }
 }

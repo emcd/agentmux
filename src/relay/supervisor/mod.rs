@@ -42,7 +42,7 @@ pub use bind::{
     evaluate_hello,
 };
 pub use bound::BoundAdapter;
-pub use config::{AdapterProfile, AdapterSupervisorConfig};
+pub use config::AdapterSupervisorConfig;
 pub use failures::{TransportFailure, classify_spawn_error};
 pub use fence::AdapterFence;
 pub use lifecycle::{LifecycleEvent, SupervisionPolicy};

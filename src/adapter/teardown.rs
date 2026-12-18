@@ -380,7 +380,6 @@ mod terminalize_tests {
         latency.insert("text".to_string(), 5_000);
         AdapterConfig {
             executable: "agentmux-adapter".to_string(),
-            profile: "generic".to_string(),
             target_session: "seat-1".to_string(),
             offer: VersionOffer {
                 major: 2,
@@ -495,7 +494,6 @@ mod drain_tests {
         latency.insert("text".to_string(), 5_000);
         AdapterConfig {
             executable: "agentmux-adapter".to_string(),
-            profile: "generic".to_string(),
             target_session: "seat-1".to_string(),
             offer: VersionOffer {
                 major: 2,

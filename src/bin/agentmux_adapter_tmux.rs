@@ -8,7 +8,7 @@
 //! `adapter.requestChoice`: a tmux child has no choice protocol to
 //! speak, so the turn always completes on the write evidence alone.
 //!
-//! Spawn argv mirrors the supervisor (`--target/--profile/--executable`
+//! Spawn argv mirrors the supervisor (`--target/--executable`
 //! plus backend flags); `--script` is intentionally absent — this
 //! adapter is live, not scripted. `--directory` is canonicalized to
 //! an absolute session directory; `--initial-command` passes through
@@ -40,7 +40,7 @@ use agentmux::adapter_backends::tmux::TmuxBackend;
 
 fn usage() -> ! {
     eprintln!(
-        "usage: agentmux-adapter-tmux --target <session> --initial-command <cmd> [--directory <dir>] [--profile generic] [--executable <path>] [--latency <type>=<ms>]... [--max-frame-bytes <n>] [--handshake-timeout-ms <n>] [--liveness-timeout-ms <n>]"
+        "usage: agentmux-adapter-tmux --target <session> --initial-command <cmd> [--directory <dir>] [--executable <path>] [--latency <type>=<ms>]... [--max-frame-bytes <n>] [--handshake-timeout-ms <n>] [--liveness-timeout-ms <n>]"
     );
     std::process::exit(2);
 }
@@ -108,7 +108,6 @@ fn main() -> ExitCode {
     }
     let mut arguments = env::args().skip(1);
     let mut target: Option<String> = None;
-    let mut profile = "generic".to_string();
     let mut executable = "agentmux-adapter-tmux".to_string();
     let mut initial_command: Option<String> = None;
     let mut directory = ".".to_string();
@@ -119,9 +118,6 @@ fn main() -> ExitCode {
     while let Some(argument) = arguments.next() {
         match argument.as_str() {
             "--target" => target = arguments.next(),
-            "--profile" => {
-                profile = arguments.next().unwrap_or_default();
-            },
             "--executable" => {
                 executable = arguments.next().unwrap_or_default();
             },
@@ -161,12 +157,6 @@ fn main() -> ExitCode {
     else {
         usage()
     };
-    if profile != "generic" {
-        eprintln!(
-            "agentmux-adapter-tmux: unsupported profile {profile:?}: this transport speaks generic only"
-        );
-        return ExitCode::from(2);
-    }
     // Own every descendant from here on: orphaned grandchildren
     // reparent to this adapter instead of init, keeping the fence
     // set observable until reaped. Supervision is armed BEFORE
@@ -258,7 +248,6 @@ fn main() -> ExitCode {
     };
     let config = AdapterConfig {
         executable,
-        profile,
         target_session: target,
         offer: VersionOffer::current(),
         proposal: LimitsProposal {

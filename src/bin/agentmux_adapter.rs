@@ -17,7 +17,7 @@ use agentmux::adapter::{AdapterConfig, run_stdio};
 fn usage() -> ! {
     eprintln!(
         "usage: agentmux-adapter --target <session> --script <path> \
-        [--profile generic|acp] [--executable <path>] \
+        [--executable <path>] \
         [--latency <type>=<ms>]... [--max-frame-bytes <n>] \
         [--handshake-timeout-ms <n>] [--liveness-timeout-ms <n>]"
     );
@@ -61,7 +61,6 @@ fn main() -> ExitCode {
     let mut arguments = env::args().skip(1);
     let mut target: Option<String> = None;
     let mut script_path: Option<String> = None;
-    let mut profile = "generic".to_string();
     let mut executable = "agentmux-adapter".to_string();
     let mut max_frame_bytes = 1_048_576_u64;
     let mut handshake_timeout_ms: Option<String> = None;
@@ -71,9 +70,6 @@ fn main() -> ExitCode {
         match argument.as_str() {
             "--target" => target = arguments.next(),
             "--script" => script_path = arguments.next(),
-            "--profile" => {
-                profile = arguments.next().unwrap_or_default();
-            },
             "--executable" => {
                 executable = arguments.next().unwrap_or_default();
             },
@@ -124,7 +120,6 @@ fn main() -> ExitCode {
     };
     let config = AdapterConfig {
         executable,
-        profile,
         target_session: target,
         offer: VersionOffer::current(),
         proposal: LimitsProposal {

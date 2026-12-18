@@ -29,7 +29,6 @@ fn test_config(script_toml: &str) -> AdapterConfig {
     latency.insert("text".to_string(), 5_000);
     AdapterConfig {
         executable: "agentmux-adapter".to_string(),
-        profile: "generic".to_string(),
         target_session: "seat-1".to_string(),
         handshake_timeout_ms: 30_000,
         liveness_timeout_ms: 60_000,

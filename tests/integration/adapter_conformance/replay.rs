@@ -671,7 +671,7 @@ mod tests {
     /// each half subset-matches on its own.
     #[test]
     fn replay_rejects_frame_with_both_result_and_error() {
-        let script = r#"printf '%s\n' '{"jsonrpc":"2.0","id":"1","method":"adapter.handshakeHello","params":{"adapter_profile":"generic","protocol_major":1,"protocol_minor":0}}'; printf '%s\n' '{"jsonrpc":"2.0","id":"9","result":{},"error":{"code":-32600,"message":"x"}}'; read -r first"#;
+        let script = r#"printf '%s\n' '{"jsonrpc":"2.0","id":"1","method":"adapter.handshakeHello","params":{"protocol_major":1,"protocol_minor":0}}'; printf '%s\n' '{"jsonrpc":"2.0","id":"9","result":{},"error":{"code":-32600,"message":"x"}}'; read -r first"#;
         let transcript: Transcript = serde_json::from_value(serde_json::json!({
             "requirement": "Newline-delimited JSON-RPC 2.0 framing with contract method mapping",
             "capability": "adapter-wire-schema",
@@ -680,7 +680,7 @@ mod tests {
             "adapter_script": "no-op.toml",
             "spawn": {"args": ["-c", script], "env": {}},
             "bind": {
-                "expect_hello_subset": {"adapter_profile": "generic"},
+                "expect_hello_subset": {"protocol_major": 1},
                 "hello_result": {"runtime_instance": "i", "snapshot_b64": ""},
                 "hello_result_raw": null
             },
@@ -701,7 +701,7 @@ mod tests {
     /// exchange, one ping round-trip.
     #[test]
     fn replay_ping_exchange_through_stub() {
-        let script = r#"printf '%s\n' '{"jsonrpc":"2.0","id":"1","method":"adapter.handshakeHello","params":{"adapter_profile":"generic","target_session":"alpha","protocol_major":1,"protocol_minor":0}}'; read -r first; read -r second; printf '%s\n' '{"jsonrpc":"2.0","id":"1","result":{}}'"#;
+        let script = r#"printf '%s\n' '{"jsonrpc":"2.0","id":"1","method":"adapter.handshakeHello","params":{"target_session":"alpha","protocol_major":1,"protocol_minor":0}}'; read -r first; read -r second; printf '%s\n' '{"jsonrpc":"2.0","id":"1","result":{}}'"#;
         let transcript: Transcript = serde_json::from_value(serde_json::json!({
             "requirement": "Newline-delimited JSON-RPC 2.0 framing with contract method mapping",
             "capability": "adapter-wire-schema",
@@ -710,7 +710,7 @@ mod tests {
             "adapter_script": "no-op.toml",
             "spawn": {"args": ["-c", script], "env": {}},
             "bind": {
-                "expect_hello_subset": {"adapter_profile": "generic"},
+                "expect_hello_subset": {"protocol_major": 1},
                 "hello_result": {"runtime_instance": "i", "snapshot_b64": ""},
                 "hello_result_raw": null
             },
@@ -727,7 +727,7 @@ mod tests {
     /// against a stub that raises a canned choice and then holds.
     #[test]
     fn replay_capture_and_quiet_through_stub() {
-        let script = r#"printf '%s\n' '{"jsonrpc":"2.0","id":"1","method":"adapter.handshakeHello","params":{"adapter_profile":"generic","protocol_major":1,"protocol_minor":0}}'; printf '%s\n' '{"jsonrpc":"2.0","id":"7","method":"adapter.requestChoice","params":{"correlation_id":"k-1"}}'; read -r first; read -r second; read -r third"#;
+        let script = r#"printf '%s\n' '{"jsonrpc":"2.0","id":"1","method":"adapter.handshakeHello","params":{"protocol_major":1,"protocol_minor":0}}'; printf '%s\n' '{"jsonrpc":"2.0","id":"7","method":"adapter.requestChoice","params":{"correlation_id":"k-1"}}'; read -r first; read -r second; read -r third"#;
         let transcript: Transcript = serde_json::from_value(serde_json::json!({
             "requirement": "Pending-call table scopes results and errors",
             "capability": "adapter-wire-schema",
@@ -736,7 +736,7 @@ mod tests {
             "adapter_script": "choice-raise-hanging.toml",
             "spawn": {"args": ["-c", script], "env": {}},
             "bind": {
-                "expect_hello_subset": {"adapter_profile": "generic"},
+                "expect_hello_subset": {"protocol_major": 1},
                 "hello_result": {"runtime_instance": "i", "snapshot_b64": ""},
                 "hello_result_raw": null
             },

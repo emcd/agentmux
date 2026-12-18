@@ -53,6 +53,9 @@ pub struct SnapshotEntry {
     pub seq: u64,
     pub text_base64: String,
     pub truncated: bool,
+    /// Opaque kind-specific structured data rendered as `entry_meta`
+    /// when present; absent entries carry no `entry_meta` key.
+    pub entry_meta: Option<Value>,
 }
 
 /// Adapter-side prime-wait: bounded strictly by the relay-supplied
@@ -115,12 +118,16 @@ pub fn snapshot_result(snapshot: &Snapshot) -> Value {
         .entries
         .iter()
         .map(|entry| {
-            json!({
+            let mut rendered = json!({
                 "kind": entry.kind,
                 "seq": entry.seq,
                 "text_b64": entry.text_base64,
                 "truncated": entry.truncated,
-            })
+            });
+            if let Some(meta) = &entry.entry_meta {
+                rendered["entry_meta"] = meta.clone();
+            }
+            rendered
         })
         .collect();
     let mut result = json!({
@@ -378,6 +385,7 @@ impl Adapter<'_> {
                 seq: entry.seq,
                 text_base64: base64_encode(&entry.text),
                 truncated: entry.truncated,
+                entry_meta: entry.entry_meta.clone(),
             })
             .collect();
         let total = scripted.len() as u64;
