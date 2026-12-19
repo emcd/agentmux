@@ -110,6 +110,12 @@ impl AdapterFence {
         state.ceased
     }
 
+    /// Cooperative fence mark through shared state (the trait
+    /// route's step 1 without requiring `&mut` reachability).
+    pub fn mark_fenced(&self) {
+        self.shared.lock().expect("fence poisoned").fenced = true;
+    }
+
     pub fn child_id(&self) -> u32 {
         self.shared.lock().expect("fence poisoned").child_id
     }
@@ -119,7 +125,7 @@ impl GenerationFence for AdapterFence {
     /// Step 1 — cooperative stop request. Marks the generation
     /// fenced; a signal, not a wait.
     fn fence_generation(&mut self) {
-        self.shared.lock().expect("fence poisoned").fenced = true;
+        self.mark_fenced();
     }
 
     /// Step 3 — one forced termination of every effect path the

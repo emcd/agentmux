@@ -364,6 +364,24 @@ impl PendingTraffic {
         )
     }
 
+    /// Content types declared at bind, sorted for determinism.
+    pub(crate) fn declared_content_types(&self) -> Vec<String> {
+        let deadlines = self.ack_deadlines.lock().expect("traffic poisoned");
+        let mut types: Vec<String> = deadlines.keys().cloned().collect();
+        types.sort();
+        types
+    }
+
+    /// Largest negotiated ack deadline (look outer grace).
+    pub(crate) fn max_ack_window(&self) -> Duration {
+        let deadlines = self.ack_deadlines.lock().expect("traffic poisoned");
+        deadlines
+            .values()
+            .max()
+            .map(|millis| Duration::from_millis(*millis))
+            .unwrap_or(Duration::from_secs(30))
+    }
+
     /// Ack deadline for one content type: declared + margin from
     /// the negotiated selection; unknown types fall back to the
     /// largest negotiated deadline (the adapter refusal path

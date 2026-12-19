@@ -6,9 +6,9 @@
 
 ## 2. Transports seam + wire transport
 
-- [ ] 2.1 `AdapterChannel` trait in `transports::contract` (submit/look/fence/health/choice-handler registration); relay-side implementation over `BoundAdapter` + store callback. No `crate::relay` import from transports.
-- [ ] 2.2 Wire transport in `transports/`: `Transport` + `DeliveryWriter` on the shared executor loop (plan renders peeked entries to negotiated-type members; write maps outcomes to evidence incl. `RefusedBusy` no-effect), `OutputView` look mapping (unified kinds, `entry_meta` passthrough, honest freshness), `GenerationFence` delegation, health via reachability latch. `TransportImpl::Wire` variant.
-- [ ] 2.3 Wire-transport unit tests with a fake channel: declare-before-effect ordering, evidence mapping per outcome, look mapping incl. synthetic-stale, content-type refusal when undeclared.
+- [x] 2.1 `AdapterChannel` trait in `transports::contract` (submit/look/fence/health/choice-handler registration); relay-side implementation over `BoundAdapter` + store callback. No `crate::relay` import from transports.
+- [x] 2.2 Wire transport in `transports/`: `Transport` + `DeliveryWriter` on the shared executor loop (plan renders peeked entries to negotiated-type members; write maps outcomes to evidence incl. `RefusedBusy` no-effect), `OutputView` look mapping (unified kinds, `entry_meta` passthrough, honest freshness), `GenerationFence` delegation, health via reachability latch. `TransportImpl::Wire` variant.
+- [x] 2.3 Wire-transport unit tests with a fake channel: declare-before-effect ordering, evidence mapping per outcome, look mapping incl. synthetic-stale, content-type refusal when undeclared.
 
 ## 3. Activation flip + host error paths
 

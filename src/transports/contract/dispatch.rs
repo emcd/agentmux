@@ -18,8 +18,9 @@ use crate::tmux::TmuxTransport;
 use crate::transports::ui::{UiTransport, UiTransportServices};
 
 use super::{
-    DeliveryExecutorContext, GenerationFence, OutputView, StartupContext,
-    Transport, TransportError, TransportHealth, TransportStatus,
+    AdapterChannel, DeliveryExecutorContext, GenerationFence, OutputView,
+    StartupContext, Transport, TransportError, TransportHealth,
+    TransportStatus,
 };
 
 /// The largest run one `peek` may return, declared statically per transport and
@@ -128,6 +129,10 @@ pub enum TransportImpl {
     Pty(crate::pty::PtyTransport),
     #[cfg(not(feature = "pty"))]
     Pty,
+    /// Wire-backed transport over a supervised adapter instance.
+    /// Boxed like ACP: the executor/output-view state is the
+    /// large part, and the worker moves the enum per delivery.
+    Wire(Box<crate::transports::wire::WireTransport>),
 }
 
 impl TransportImpl {
@@ -220,11 +225,26 @@ impl TransportImpl {
         ))
     }
 
+    /// Builds a wire transport over one supervised adapter
+    /// instance. The relay constructs the channel closing over
+    /// its bound generation; `kind` is the member's target kind,
+    /// which selects rendering and the session-type surface.
+    #[must_use]
+    pub fn wire(
+        kind: SessionType,
+        channel: Arc<dyn AdapterChannel>,
+        delivery: DeliveryExecutorContext,
+    ) -> Self {
+        Self::Wire(Box::new(crate::transports::wire::WireTransport::new(
+            kind, channel, delivery,
+        )))
+    }
+
     /// The target can be captured by `look`.
     #[must_use]
     pub fn can_be_looked(&self) -> bool {
         match self {
-            Self::Acp(_) | Self::Tmux(_) => true,
+            Self::Acp(_) | Self::Tmux(_) | Self::Wire(_) => true,
             #[cfg(feature = "pty")]
             Self::Pty(_) => true,
             Self::Ui(_) | Self::Pubsub => false,
@@ -237,7 +257,7 @@ impl TransportImpl {
     #[must_use]
     pub fn can_be_written(&self) -> bool {
         match self {
-            Self::Acp(_) | Self::Tmux(_) => true,
+            Self::Acp(_) | Self::Tmux(_) | Self::Wire(_) => true,
             #[cfg(feature = "pty")]
             Self::Pty(_) => true,
             Self::Ui(_) | Self::Pubsub => false,
@@ -253,7 +273,9 @@ impl TransportImpl {
             Self::Acp(_) => true,
             #[cfg(feature = "pty")]
             Self::Pty(_) => true,
-            Self::Tmux(_) | Self::Ui(_) | Self::Pubsub => false,
+            Self::Tmux(_) | Self::Ui(_) | Self::Pubsub | Self::Wire(_) => {
+                false
+            },
             #[cfg(not(feature = "pty"))]
             Self::Pty => false,
         }
@@ -264,6 +286,7 @@ impl TransportImpl {
     pub fn can_give_choices(&self) -> bool {
         match self {
             Self::Acp(_) => true,
+            Self::Wire(transport) => transport.can_give_choices(),
             Self::Tmux(_) | Self::Ui(_) | Self::Pubsub => false,
             #[cfg(feature = "pty")]
             Self::Pty(_) => false,
@@ -289,6 +312,7 @@ impl TransportImpl {
         match self {
             Self::Acp(_) => SessionType::Acp,
             Self::Tmux(_) => SessionType::Tmux,
+            Self::Wire(transport) => transport.kind(),
             Self::Ui(_) => SessionType::Ui,
             Self::Pubsub => SessionType::Pubsub,
             #[cfg(feature = "pty")]
@@ -307,6 +331,7 @@ impl TransportImpl {
             Self::Acp(transport) => transport.startup(context),
             Self::Tmux(transport) => transport.startup(context),
             Self::Ui(transport) => transport.startup(context),
+            Self::Wire(transport) => transport.startup(context),
             Self::Pubsub => {
                 unimplemented!("Pubsub transport not yet implemented")
             },
@@ -329,6 +354,7 @@ impl TransportImpl {
             Self::Acp(transport) => transport.health(),
             Self::Tmux(transport) => transport.health(),
             Self::Ui(transport) => transport.health(),
+            Self::Wire(transport) => transport.health(),
             // A `Pubsub` target is rejected synchronously at admission and never
             // reaches a worker, so it has no target to be unreachable from.
             // Reporting `Unreachable` would start a dwell for a member that was
@@ -348,7 +374,7 @@ impl TransportImpl {
     pub fn activity_generation(&self) -> u64 {
         match self {
             Self::Tmux(transport) => transport.activity_generation(),
-            Self::Acp(_) | Self::Ui(_) | Self::Pubsub => 0,
+            Self::Acp(_) | Self::Ui(_) | Self::Pubsub | Self::Wire(_) => 0,
             #[cfg(feature = "pty")]
             Self::Pty(_) => 0,
             #[cfg(not(feature = "pty"))]
@@ -362,6 +388,7 @@ impl TransportImpl {
             Self::Acp(transport) => transport.fence_generation(),
             Self::Tmux(transport) => transport.fence_generation(),
             Self::Ui(transport) => transport.fence_generation(),
+            Self::Wire(transport) => transport.fence_generation(),
             // The `Pubsub` stub is refused at admission, so it never owns a
             // generation to fence. The same holds for a `Pty` that the feature
             // gate leaves unconstructible.
@@ -379,6 +406,7 @@ impl TransportImpl {
             Self::Acp(transport) => transport.terminate_generation(),
             Self::Tmux(transport) => transport.terminate_generation(),
             Self::Ui(transport) => transport.terminate_generation(),
+            Self::Wire(transport) => transport.terminate_generation(),
             Self::Pubsub => {},
             #[cfg(feature = "pty")]
             Self::Pty(transport) => transport.terminate_generation(),
@@ -393,6 +421,7 @@ impl TransportImpl {
             Self::Acp(transport) => transport.generation_ceased(),
             Self::Tmux(transport) => transport.generation_ceased(),
             Self::Ui(transport) => transport.generation_ceased(),
+            Self::Wire(transport) => transport.generation_ceased(),
             // A stub that owns no executor has trivially ceased. This is the one
             // place `true` is the honest answer rather than the dangerous
             // default the trait refuses to provide: there is nothing here that
@@ -411,6 +440,7 @@ impl TransportImpl {
             Self::Acp(transport) => transport.shutdown(),
             Self::Tmux(transport) => transport.shutdown(),
             Self::Ui(transport) => transport.shutdown(),
+            Self::Wire(transport) => transport.shutdown(),
             // The `Pubsub` stub owns no runtime, so teardown is a no-op — and it
             // MUST NOT panic: the delivery worker latches this stub for a
             // configured Pubsub target and calls `shutdown()` on it whenever the
@@ -432,6 +462,7 @@ impl TransportImpl {
             Self::Acp(transport) => transport.give_output(),
             Self::Tmux(transport) => transport.give_output(),
             Self::Ui(transport) => transport.give_output(),
+            Self::Wire(transport) => transport.give_output(),
             // The latched `Pubsub` stub is not lookable; it publishes no handle.
             Self::Pubsub => None,
             #[cfg(feature = "pty")]

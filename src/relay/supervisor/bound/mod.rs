@@ -17,6 +17,7 @@ use super::process::SupervisedProcess;
 use super::process::payload::PayloadSweepOutcome;
 use crate::transports::GenerationFence as _;
 
+mod channel;
 pub(crate) mod traffic;
 
 /// A bound adapter generation: the child, its open pipes, and its
@@ -183,14 +184,14 @@ impl BoundAdapter {
     }
 
     /// Cooperative stop request for this generation.
-    pub fn fence_generation(&mut self) {
+    pub fn fence_generation(&self) {
         // Capture precedes any signal on every fence path: the
         // trait route marks here before its TERM, so the payload
         // candidate set is pinned while the chain is intact.
         if let Ok(mut guard) = self.inner.lock() {
             guard.process.capture_payloads();
         }
-        self.fence.fence_generation();
+        self.fence.mark_fenced();
     }
 
     /// Out-of-band termination of the whole effect-capable set.

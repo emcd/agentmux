@@ -15,6 +15,7 @@ pub mod contract;
 pub mod diagnostics;
 pub mod supervisor_config;
 pub mod ui;
+pub mod wire;
 
 pub use crate::acp::{AcpDriverServices, AcpTransport, AcpWorkerDriver};
 pub use crate::protocol::{
@@ -28,13 +29,16 @@ pub use crate::pty::{PtyTargetConfiguration, PtyTransport};
 pub use crate::tmux::TmuxTransport;
 pub(crate) use contract::stopped_before_submission_outcome;
 pub use contract::{
-    ChoiceMade, ChoiceToMake, Chooser, DeliveryEnvelope,
-    DeliveryExecutorContext, DeliveryMessage, DeliveryWriter, GenerationFence,
-    LookMode, MailboxConsumer, OutputView, PeekDimensions, PlannedWrite,
-    PromptReadinessTemplate, SingleDeliveryOutcome, StartupContext,
-    ThingToChoose, Transport, TransportError, TransportHealth, TransportImpl,
-    TransportReadiness, TransportStatus, UnreachableSince, receipt_runs,
-    run_delivery_executor,
+    AdapterChannel, ChannelChoiceHandler, ChannelChoiceOption,
+    ChannelChoiceOutcome, ChannelChoiceRequest, ChannelLookEntry,
+    ChannelLookFreshness, ChannelLookSnapshot, ChannelLookSource,
+    ChannelSubmitMember, ChannelSubmitOutcome, ChoiceMade, ChoiceToMake,
+    Chooser, DeliveryEnvelope, DeliveryExecutorContext, DeliveryMessage,
+    DeliveryWriter, GenerationFence, LookMode, MailboxConsumer, OutputView,
+    PeekDimensions, PlannedWrite, PromptReadinessTemplate,
+    SingleDeliveryOutcome, StartupContext, ThingToChoose, Transport,
+    TransportError, TransportHealth, TransportImpl, TransportReadiness,
+    TransportStatus, UnreachableSince, receipt_runs, run_delivery_executor,
 };
 pub use diagnostics::{
     DIAGNOSTIC_MESSAGE_IDS_MAXIMUM, DeliveryDiagnosticContext,
