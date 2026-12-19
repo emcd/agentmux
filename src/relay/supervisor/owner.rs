@@ -47,6 +47,7 @@ use super::bind::{
     validate_hello_envelope,
 };
 use super::bound::BoundAdapter;
+use super::bound::traffic::{PersistHandler, PersistOutcome, PersistRequest};
 use super::config::AdapterSupervisorConfig;
 use super::failures::TransportFailure;
 use super::generation::{AdapterGenerationLedger, InstanceId};
@@ -124,7 +125,7 @@ pub enum BindRefusal {
     /// Dropping it instead wedges the target failed-closed.
     UncertainCleanup {
         reason: String,
-        handle: BoundAdapter,
+        handle: Box<BoundAdapter>,
     },
 }
 
@@ -280,7 +281,7 @@ impl Supervisor {
                         .insert(target, Slot::FailedStop { generation });
                     Err(BindRefusal::UncertainCleanup {
                         reason: format!("{refusal:?}"),
-                        handle: bound,
+                        handle: Box::new(bound),
                     })
                 }
             },
@@ -545,7 +546,7 @@ impl Supervisor {
                         .insert(target, Slot::FailedStop { generation: next });
                     Err(BindRefusal::UncertainCleanup {
                         reason: format!("{refusal:?}"),
-                        handle: bound,
+                        handle: Box::new(bound),
                     })
                 }
             },
@@ -615,7 +616,42 @@ impl Supervisor {
         bound
             .ping(&self.instance, target, generation, &selection, deadline)
             .map_err(BindRefusal::PingFailed)?;
+        // The ping proved a live peer on the synchronous path;
+        // hand the pipe to the traffic reader thread for all
+        // steady-state operations from here on.
+        bound.start_traffic(&selection, Some(self.persist_handler()));
         Ok(resume_source)
+    }
+
+    /// The `persistState` store callback for bound traffic:
+    /// commits into this supervisor's resume store under the
+    /// shared state lock. Tag validation already happened in the
+    /// traffic core; refusal codes map onto the wire's closed
+    /// persisted/refusal vocabulary, everything else is a
+    /// validation failure answered as a wire error.
+    fn persist_handler(&self) -> PersistHandler {
+        let state = Arc::clone(&self.state);
+        let instance = self.instance.as_str().to_string();
+        Arc::new(move |request: PersistRequest| {
+            let guard = state.lock().expect("supervisor poisoned");
+            match guard.store.persist(
+                &instance,
+                request.tag_generation,
+                &request.write_id,
+                request.blob,
+            ) {
+                Ok(()) => PersistOutcome::Persisted,
+                Err(failure) => match failure.code.as_str() {
+                    "relay.superseded_generation" => {
+                        PersistOutcome::RefusedSuperseded
+                    },
+                    "relay.persistence_retention_full" => {
+                        PersistOutcome::RefusedRetention
+                    },
+                    _ => PersistOutcome::Invalid(failure.reason),
+                },
+            }
+        })
     }
 
     /// Stages one explicit resume image and its source together:

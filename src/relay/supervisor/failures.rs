@@ -70,6 +70,17 @@ impl TransportFailure {
         Self::named("relay.negotiation", reason, details)
     }
 
+    /// An adapter-originated contract refusal: the adapter's own
+    /// namespaced code rides verbatim (adapter codes never collide
+    /// with `relay.*` by construction of the wire vocabulary).
+    pub(crate) fn from_adapter_code(
+        code: String,
+        reason: String,
+        details: Option<Value>,
+    ) -> Self {
+        Self::named(&code, reason, details)
+    }
+
     pub fn binding(reason: impl Into<String>, details: Option<Value>) -> Self {
         Self::named("relay.binding", reason, details)
     }

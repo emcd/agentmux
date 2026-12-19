@@ -1,8 +1,8 @@
 ## 1. Supervisor pipe-traffic core
 
-- [ ] 1.1 Bound traffic core: split writer lock from custody/reader state; pending-response routing (wire id → frame, condvar) admitted by binding + wire id; ops `submit`/`look` bounded by negotiated ack deadlines; disconnect/fence/watchdog resolve pending submits `SubmissionUnknown`, pending looks typed-stale.
-- [ ] 1.2 Inbound dispatch: `requestChoice` off the read path to a registered handler (bounded pre-handler queue at negotiated in-flight cap; handler threads never block pipe reads); `persistState` to the supervisor store callback, reply only after commit-or-refusal; lifecycle events latched.
-- [ ] 1.3 Pipe round-trip tests over the real reference adapter: concurrent submit+look, choice raised mid-submit resolving without stalling fence/look traffic, persist commit/supersession, disconnect-mid-submit unknown.
+- [x] 1.1 Bound traffic core: split writer lock from custody/reader state; pending-response routing (wire id → frame, condvar) admitted by binding + wire id; ops `submit`/`look` bounded by negotiated ack deadlines; disconnect/fence/watchdog resolve pending submits `SubmissionUnknown`, pending looks typed-stale.
+- [x] 1.2 Inbound dispatch: `requestChoice` off the read path to a registered handler (bounded pre-handler queue at negotiated in-flight cap; handler threads never block pipe reads); `persistState` to the supervisor store callback, reply only after commit-or-refusal; lifecycle events latched.
+- [x] 1.3 Pipe round-trip tests over the real reference adapter: concurrent submit+look, choice raised mid-submit resolving without stalling fence/look traffic, persist commit/supersession, disconnect-mid-submit unknown.
 
 ## 2. Transports seam + wire transport
 

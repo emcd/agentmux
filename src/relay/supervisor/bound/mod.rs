@@ -17,6 +17,8 @@ use super::process::SupervisedProcess;
 use super::process::payload::PayloadSweepOutcome;
 use crate::transports::GenerationFence as _;
 
+pub(crate) mod traffic;
+
 /// A bound adapter generation: the child, its open pipes, and its
 /// fence, owned together. Nothing else in the relay mints
 /// authority for this generation.
@@ -24,6 +26,14 @@ pub struct BoundAdapter {
     generation: u64,
     target: String,
     inner: Arc<Mutex<AdapterInner>>,
+    /// Split writer: ops, replies, and teardown take stdin here,
+    /// never under the custody/reader lock.
+    writer: traffic::FrameWriter,
+    /// Pipe-traffic state (pending responses, reader lifecycle,
+    /// negotiated caps). Minting exists from assemble; the reader
+    /// thread starts only at `start_traffic`.
+    traffic: Arc<traffic::PendingTraffic>,
+    reader_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
     fence: AdapterFence,
     owner: InstanceId,
     imported_resume_entries: usize,
@@ -44,8 +54,11 @@ impl std::fmt::Debug for BoundAdapter {
 #[derive(Debug)]
 struct AdapterInner {
     process: SupervisedProcess,
-    stdin: Option<std::process::ChildStdin>,
     reader: Option<PipeReader>,
+    /// Set when the traffic reader thread owns the pipe; the
+    /// cessation predicate then reads EOF from the traffic
+    /// disconnect latch instead of the taken reader.
+    traffic: Option<Arc<traffic::PendingTraffic>>,
     eof_seen: bool,
     /// Read end of the containment pipe: EOF here means no live
     /// holder of the supervisor-provided pipe write ends. Every
@@ -92,7 +105,7 @@ impl BoundAdapter {
         process.capture_payloads();
         let inner = Arc::new(Mutex::new(AdapterInner {
             process,
-            stdin,
+            traffic: None,
             reader: Some(reader),
             eof_seen: false,
             containment,
@@ -122,6 +135,9 @@ impl BoundAdapter {
             generation,
             target,
             inner,
+            writer: Arc::new(Mutex::new(stdin)),
+            traffic: Arc::new(traffic::PendingTraffic::new()),
+            reader_thread: Mutex::new(None),
             fence,
             owner: owner.clone(),
             imported_resume_entries: 0,
@@ -319,9 +335,8 @@ impl BoundAdapter {
                 "hello result exceeds the negotiated frame bound".to_string()
             );
         }
-        let mut guard = self.inner.lock().expect("adapter poisoned");
+        let mut guard = self.writer.lock().expect("writer poisoned");
         let stdin = guard
-            .stdin
             .as_mut()
             .ok_or_else(|| "stdin already taken".to_string())?;
         write_frame_bounded(
@@ -341,11 +356,14 @@ impl BoundAdapter {
         selection: &HandshakeSelection,
         deadline: Instant,
     ) -> Result<(), String> {
+        // Wire ids are originator-monotonic decimal strings per
+        // direction; the ping is the supervisor's first inbound
+        // call, so it mints id "1" from the shared counter the
+        // traffic ops continue from.
+        let wire_id = self.traffic.mint_wire_id();
         let frame = serde_json::json!({
             "jsonrpc": "2.0",
-            // Wire ids are originator-monotonic decimal strings per
-            // direction: this is the supervisor's first inbound call.
-            "id": "1",
+            "id": wire_id,
             "method": "relay.ping",
             "params": {
                 "protocol_major": selection.selected_major,
@@ -361,9 +379,8 @@ impl BoundAdapter {
             return Err("ping exceeds the negotiated frame bound".to_string());
         }
         {
-            let mut guard = self.inner.lock().expect("adapter poisoned");
+            let mut guard = self.writer.lock().expect("writer poisoned");
             let stdin = guard
-                .stdin
                 .as_mut()
                 .ok_or_else(|| "stdin already taken".to_string())?;
             write_frame_bounded(stdin, &frame, deadline, negotiated)
@@ -385,7 +402,8 @@ impl BoundAdapter {
             .map_err(|_| "ping reply is not JSON".to_string())?;
         if reply.get("jsonrpc").and_then(|version| version.as_str())
             != Some("2.0")
-            || reply.get("id").and_then(|id| id.as_str()) != Some("1")
+            || reply.get("id").and_then(|id| id.as_str())
+                != Some(wire_id.as_str())
         {
             return Err("ping reply id mismatch".to_string());
         }
@@ -427,7 +445,9 @@ impl BoundAdapter {
             // signal: afterwards a dying intermediate reparents
             // its daemon to init and the ppid walk goes blind.
             guard.process.capture_payloads();
-            guard.stdin.take();
+        }
+        if let Ok(mut writer) = self.writer.lock() {
+            writer.take();
         }
         self.terminate();
         let half = bound / 2;
@@ -524,6 +544,12 @@ impl Drop for BoundAdapter {
     /// [`retire`](Supervisor::retire), and a lock poisoned
     /// mid-teardown already owns termination.
     fn drop(&mut self) {
+        self.traffic.stop();
+        if let Ok(mut slot) = self.reader_thread.lock()
+            && let Some(handle) = slot.take()
+        {
+            let _ = handle.join();
+        }
         if let Ok(mut guard) = self.inner.lock() {
             // Best-effort only: a certified or reaped handle's
             // terminate is a no-syscall AlreadyGone, so drop can
@@ -594,9 +620,24 @@ fn observe_cessation(inner: &mut AdapterInner) -> bool {
         match inner.reader.as_mut().map(PipeReader::is_eof) {
             Some(Some(true)) => inner.eof_seen = true,
             Some(Some(false)) => {},
-            _ => {
+            Some(None) => {
                 inner.uncertain_seen = true;
                 return false;
+            },
+            None => {
+                // The traffic reader thread owns the pipe: its
+                // disconnect latch is the EOF observation. Open
+                // traffic is pending, never uncertainty.
+                match inner.traffic.as_ref() {
+                    Some(pending) if pending.disconnected() => {
+                        inner.eof_seen = true;
+                    },
+                    Some(_) => {},
+                    None => {
+                        inner.uncertain_seen = true;
+                        return false;
+                    },
+                }
             },
         }
     }
