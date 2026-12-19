@@ -24,5 +24,5 @@
 
 ## 5. Validation + routing
 
-- [ ] 5.1 `openspec validate --all --strict` green; full nextest green (default + pty feature focused); clippy/fmt/Darwin test-compile clean.
-- [ ] 5.2 Repacket to Tier-1; merge request only after operator pre-review of this proposal and Tier-1 clearance.
+- [x] 5.1 `openspec validate --all --strict` green; full nextest green (default + pty feature focused); clippy/fmt/Darwin test-compile clean.
+- [x] 5.2 Repacket to Tier-1; merge request only after operator pre-review of this proposal and Tier-1 clearance.
