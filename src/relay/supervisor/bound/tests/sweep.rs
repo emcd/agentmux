@@ -72,7 +72,7 @@ fn sweep_kills_escaped_grandchild_without_certifying() {
         },
     };
     let owner = InstanceId::fresh();
-    let mut bound =
+    let bound =
         BoundAdapter::assemble(1, "alpha".to_string(), process, &owner);
     let daemon_pid = wait_pid_file(&dir.path().join("daemon.pid"));
     let intermediate_pid = wait_pid_file(&dir.path().join("intermediate.pid"));
@@ -144,7 +144,7 @@ fn sweep_enumeration_failure_downgrades_without_certifying() {
     };
     process.set_force_payload_enumeration_failure(true);
     let owner = InstanceId::fresh();
-    let mut bound =
+    let bound =
         BoundAdapter::assemble(1, "alpha".to_string(), process, &owner);
     let daemon_pid = wait_pid_file(&dir.path().join("daemon.pid"));
     assert!(
@@ -238,7 +238,7 @@ fn sweep_chain_lost_before_capture_downgrades() {
         },
     };
     let owner = InstanceId::fresh();
-    let mut bound =
+    let bound =
         BoundAdapter::assemble(1, "alpha".to_string(), process, &owner);
     let daemon_pid = wait_pid_file(&dir.path().join("daemon.pid"));
     // The leader exits at once; by teardown time the candidate
@@ -263,16 +263,20 @@ fn sweep_chain_lost_before_capture_downgrades() {
     // Safety property (either race outcome is honest): never
     // Positive while the payload lives. If the assemble-time
     // capture pinned the chain before the leader exited, the
-    // sweep proves cleanup and certifies with the daemon dead;
-    // if the chain was already lost, enumeration fails closed
-    // and the verdict is Negative with the daemon left alive.
+    // sweep cleans the daemon up — cleanup evidence only: the
+    // owner verdict for sweep-required deployments still
+    // downgrades (never Positive on ppid evidence), so a
+    // Negative teardown with the daemon dead and no latch is
+    // the third, valid outcome beside latched downgrade and
+    // live-payload negative. If the chain was already lost,
+    // enumeration fails closed (latched) with the daemon alive.
     let ceased = bound.teardown(std::time::Duration::from_secs(2));
     if ceased {
         assert!(
             !holder_alive(daemon_pid),
             "certification only after proven cleanup"
         );
-    } else {
+    } else if holder_alive(daemon_pid) {
         let failed = bound
             .inner
             .lock()
@@ -280,10 +284,14 @@ fn sweep_chain_lost_before_capture_downgrades() {
             .process
             .payload_enumeration_failed();
         assert!(
-            failed || holder_alive(daemon_pid),
-            "negative verdict is a latched downgrade or a live payload"
+            failed,
+            "negative verdict over a live payload is a latched downgrade"
         );
     }
+    // else: daemon dead, teardown Negative, no latch — swept
+    // cleanup evidence with owner-level downgrade. Honest;
+    // the never-Positive-while-alive property is asserted
+    // below regardless of which outcome the race produced.
     assert!(
         !bound.generation_ceased() || !holder_alive(daemon_pid),
         "no Positive while the payload lives"
@@ -357,7 +365,7 @@ fn sweep_never_certifies_post_bind_intermediate_payload() {
     // lands before assemble captures the initial candidate set).
     let intermediate_pid = wait_pid_file(&dir.path().join("intermediate.pid"));
     let owner = InstanceId::fresh();
-    let mut bound =
+    let bound =
         BoundAdapter::assemble(1, "alpha".to_string(), process, &owner);
     #[cfg(target_os = "linux")]
     {

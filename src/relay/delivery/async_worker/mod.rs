@@ -39,6 +39,7 @@ pub(in crate::relay::delivery) use self::reap::{
 };
 #[cfg(feature = "pty")]
 pub(in crate::relay) use self::registry::install_pty_worker_output_view;
+pub(in crate::relay) use self::registry::install_wire_worker_output_view;
 #[cfg(feature = "pty")]
 pub(in crate::relay) use self::registry::set_worker_readiness_if_owner;
 pub(in crate::relay::delivery) use self::registry::{

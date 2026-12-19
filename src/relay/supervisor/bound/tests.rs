@@ -98,7 +98,7 @@ fn direct_child_exit_alone_is_not_cessation() {
     let reader = PipeReader::new(reader_file).expect("nonblocking");
     let mut inner = AdapterInner {
         process,
-        stdin: None,
+        traffic: None,
         reader: Some(reader),
         eof_seen: false,
         containment: Some(closed_containment()),
@@ -178,7 +178,7 @@ fn output_independent_descendant_blocks_cessation() {
     let reader = PipeReader::from_child_stdout(stdout).expect("nonblocking");
     let mut inner = AdapterInner {
         process,
-        stdin: None,
+        traffic: None,
         reader: Some(reader),
         eof_seen: false,
         containment: Some(closed_containment()),
@@ -277,7 +277,7 @@ fn setsid_escaped_descendant_still_blocks_cessation() {
     );
     let mut inner = AdapterInner {
         process,
-        stdin: None,
+        traffic: None,
         reader: Some(reader),
         eof_seen: false,
         containment,
@@ -450,7 +450,7 @@ fn closed_known_fds_do_not_hide_in_group_descendant() {
     );
     let mut inner = AdapterInner {
         process,
-        stdin: None,
+        traffic: None,
         reader: Some(reader),
         eof_seen: false,
         containment,
@@ -512,7 +512,7 @@ fn uncertain_observation_latches_and_never_certifies() {
     let reader = closed_containment();
     let mut inner = AdapterInner {
         process,
-        stdin: None,
+        traffic: None,
         reader: Some(reader),
         eof_seen: true,
         containment: Some(closed_containment()),
@@ -559,7 +559,7 @@ fn missing_containment_never_certifies() {
     let reader = closed_containment();
     let mut inner = AdapterInner {
         process,
-        stdin: None,
+        traffic: None,
         reader: Some(reader),
         eof_seen: false,
         containment: None,
@@ -623,7 +623,7 @@ fn external_reap_latches_uncertain_and_never_certifies() {
     let reader = closed_containment();
     let mut inner = AdapterInner {
         process,
-        stdin: None,
+        traffic: None,
         reader: Some(reader),
         eof_seen: false,
         containment: Some(closed_containment()),
@@ -669,7 +669,7 @@ fn certified_handle_short_circuits_signals_and_records() {
         },
     };
     let owner = InstanceId::fresh();
-    let mut bound =
+    let bound =
         BoundAdapter::assemble(1, "alpha".to_string(), process, &owner);
     assert!(
         bound.teardown(std::time::Duration::from_secs(10)),
@@ -720,7 +720,7 @@ fn externally_reaped_teardown_issues_no_signal_and_stays_failed() {
         "external reap takes the child"
     );
     let owner = InstanceId::fresh();
-    let mut bound =
+    let bound =
         BoundAdapter::assemble(1, "alpha".to_string(), process, &owner);
     assert!(
         !bound.teardown(std::time::Duration::from_secs(2)),
@@ -761,7 +761,7 @@ fn trait_route_parks_without_owner_reap() {
         },
     };
     let owner = InstanceId::fresh();
-    let mut bound =
+    let bound =
         BoundAdapter::assemble(1, "alpha".to_string(), process, &owner);
     // Exit fast; pipes drain on their own.
     let mut exited = false;
@@ -818,3 +818,6 @@ fn trait_route_parks_without_owner_reap() {
 
 #[cfg(unix)]
 mod sweep;
+
+#[cfg(unix)]
+mod traffic;

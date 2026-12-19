@@ -92,10 +92,10 @@ switch.** No global flag (less config surface to regret, nothing to
 mis-set fleet-wide). Adapter-less profiles — including every legacy
 coder by normalization — take the identical in-process path as today;
 the supervisor route is additive. Activation (suppressing in-process
-startup for supervised targets) remains the separate gated flip, and
-until it lands the worker launches no adapter at all: the lifecycle
-host is staged behind isolated tests, because hosting beside the
-in-process driver would give one target two payload owners.
+startup for supervised targets) landed in
+`add-supervisor-pipe-activation`: the worker builds host + wire
+transport exclusively for registered profiles, exactly one
+payload owner per target.
 
 **D7 — Failure surfacing reuses the typed `TransportFailure` shape.**
 Launch failures (spawn refusal, bind refusal, handshake timeout) originate

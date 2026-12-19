@@ -25,7 +25,7 @@ use super::super::super::guard::GuardTrigger;
 use super::intake::take_into_mailbox;
 use super::spawn::{
     ASYNC_WORKER_POLL_INTERVAL_MS, BuiltGeneration, ConsumerGenerationStep,
-    WorkerTransportSource, build_generation,
+    WorkerTransportSource, build_generation, retire_supervised,
 };
 use super::stop::{
     StopCause, abandon_target, emit_fence_verdict,
@@ -89,6 +89,7 @@ pub(super) async fn run_async_delivery_worker(
         // Held so the next generation can name this one as outgoing, and so the
         // worker keeps one place that answers "who consumes this target now".
         mut binding,
+        mut supervised,
         ..
     } = match build_generation(
         &delivery,
@@ -98,6 +99,11 @@ pub(super) async fn run_async_delivery_worker(
         batch_settings,
         &readiness_changed,
         ConsumerGenerationStep::Claim,
+        // Custody is taken inside build_generation (after the
+        // latch check), never here: taking it at the Claim site
+        // would strip the latch before the check could see it,
+        // and an issuance failure would strand the host.
+        None,
     )
     .await
     {
@@ -186,6 +192,7 @@ pub(super) async fn run_async_delivery_worker(
                 &key,
                 &binding,
                 &mut transport,
+                &mut supervised,
                 &mut receiver,
                 pending.as_ref(),
                 fence_observation,
@@ -240,54 +247,106 @@ pub(super) async fn run_async_delivery_worker(
                     // and tearing down first would strip the effect paths the
                     // observation reads.
                     transport.shutdown();
-                    // The replacement is the same construction as the original,
-                    // from the same source, so a target cannot acquire a second
-                    // transport kind by being fenced. Whatever the outgoing
-                    // generation had declared and not acknowledged is resolved as
-                    // part of taking the target over, and reported there.
-                    match build_generation(
-                        &delivery,
-                        &key,
-                        owner,
-                        &source,
-                        batch_settings,
-                        &readiness_changed,
-                        ConsumerGenerationStep::Replace {
-                            outgoing: binding.generation,
-                        },
-                    )
-                    .await
-                    {
-                        Ok(built) => {
-                            transport = built.transport;
-                            binding = built.binding;
-                        },
-                        Err(error) => {
-                            // No replacement could be built. The old generation
-                            // did cease, so nothing can race a later worker —
-                            // resolve what this one still holds and let the next
-                            // send elect a fresh one, exactly as a failed first
-                            // construction does.
-                            //
-                            // Unregistered before the drain for the same reason it
-                            // is there: while the entry is live a send can land
-                            // between the drain observing empty and the entry
-                            // going, and it would be lost with the receiver.
-                            super::super::super::async_worker::unregister_worker(&delivery, delivery.async_registry(), &key, owner);
-                            abandon_target(
-                                &delivery,
-                                &binding,
-                                GuardTrigger::ExecutionBound,
-                            );
-                            resolve_queued_tasks_and_reclaim(
-                                &delivery,
-                                &key,
-                                &mut receiver,
-                                pending.as_ref(),
-                                &error,
-                            );
-                            return;
-                        },
+                    // The supervised generation fences under its own
+                    // supervisor before any replacement admits: a
+                    // negative verdict (unproven cessation, or an
+                    // unswept payload still live) fail-stops this
+                    // worker exactly like a negative delivery fence
+                    // below — no replacement generation may publish
+                    // beside a possibly-live predecessor.
+                    if !retire_supervised(&mut supervised) {
+                        // Capture the unswept set BEFORE custody
+                        // moves: the inscription must name the
+                        // payloads the failed retire left behind.
+                        let unswept_payloads = supervised
+                            .as_ref()
+                            .map_or_else(Vec::new, |host| {
+                                host.unswept_payload_pids()
+                            });
+                        // Cross-worker latch: retain the host in
+                        // recovery custody before this worker ends,
+                        // so the next election re-enters through
+                        // the same supervisor instead of starting
+                        // a fresh one beside a possibly-live
+                        // predecessor.
+                        if let Some(host) = supervised.take() {
+                            delivery.retain_supervised_host(key.clone(), host);
+                        }
+                        emit_inscription(
+                            "relay.supervisor.fence.verdict",
+                            &json!({
+                                "namespace": key.namespace,
+                                "target_session": key.target_session,
+                                "verdict": "negative",
+                                "unswept_payloads": unswept_payloads,
+                            }),
+                        );
+                        super::super::super::async_worker::mark_worker_fail_stopped(delivery.async_registry(), &key, owner);
+                        fail_stopped = true;
+                        abandon_target(
+                            &delivery,
+                            &binding,
+                            GuardTrigger::ExecutionBound,
+                        );
+                    } else {
+                        // Proven cessation, replacement imminent:
+                        // the ownership claim deliberately STAYS
+                        // held across the rebuild (admit re-claims
+                        // idempotently) so no legacy creation can
+                        // race the gap. It clears only on paths
+                        // where no replacement follows (shutdown,
+                        // proven-clean startup refusal).
+                        // The replacement is the same construction as the original,
+                        // from the same source, so a target cannot acquire a second
+                        // transport kind by being fenced. Whatever the outgoing
+                        // generation had declared and not acknowledged is resolved as
+                        // part of taking the target over, and reported there.
+                        match build_generation(
+                            &delivery,
+                            &key,
+                            owner,
+                            &source,
+                            batch_settings,
+                            &readiness_changed,
+                            ConsumerGenerationStep::Replace {
+                                outgoing: binding.generation,
+                            },
+                            supervised.take(),
+                        )
+                        .await
+                        {
+                            Ok(built) => {
+                                transport = built.transport;
+                                binding = built.binding;
+                                supervised = built.supervised;
+                            },
+                            Err(error) => {
+                                // No replacement could be built. The old generation
+                                // did cease, so nothing can race a later worker —
+                                // resolve what this one still holds and let the next
+                                // send elect a fresh one, exactly as a failed first
+                                // construction does.
+                                //
+                                // Unregistered before the drain for the same reason it
+                                // is there: while the entry is live a send can land
+                                // between the drain observing empty and the entry
+                                // going, and it would be lost with the receiver.
+                                super::super::super::async_worker::unregister_worker(&delivery, delivery.async_registry(), &key, owner);
+                                abandon_target(
+                                    &delivery,
+                                    &binding,
+                                    GuardTrigger::ExecutionBound,
+                                );
+                                resolve_queued_tasks_and_reclaim(
+                                    &delivery,
+                                    &key,
+                                    &mut receiver,
+                                    pending.as_ref(),
+                                    &error,
+                                );
+                                return;
+                            },
+                        }
                     }
                 },
                 FenceVerdict::Negative => {

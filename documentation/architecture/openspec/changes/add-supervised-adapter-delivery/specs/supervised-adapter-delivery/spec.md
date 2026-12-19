@@ -55,10 +55,11 @@ SHALL NEVER assign an adapter. The same id defined in both
 ### Requirement: Supervisor-routed delivery for supervised profiles
 
 Targets whose profile carries a registration SHALL NOT launch
-an adapter process before activation: until the single-owner
-flip lands (with the supervisor-pipe traffic follow-on), such a
-target SHALL be served by its in-process driver exactly as an
-adapter-less target is. Registry, preflight, and
+an adapter process before activation (superseded at activation
+by `add-supervisor-pipe-activation`, which flips generation
+build to the exclusive wire branch): until that flip landed
+such a target SHALL be served by its in-process driver exactly
+as an adapter-less target is. Registry, preflight, and
 the Transports-owned constructor remain available, and the
 lifecycle host is exercised only through isolated tests. At
 activation the target SHALL be served through supervisor-managed

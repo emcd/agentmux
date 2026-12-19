@@ -158,16 +158,17 @@ artifact locations, see
     adapter processes over the frozen agent-adapter wire: the
     live `agentmux-adapter-pty` / `agentmux-adapter-tmux`
     executables have landed (ACP adapter pending its lane), and
-    supervised hosting is lifecycle-only until the activation
-    gate — delivery traffic still runs in-process today.
+    profile-registered targets are served through their adapter
+    over the supervisor pipe (single-owner activation);
+    adapter-less targets keep the in-process transports.
   - `agentmux-acp` is a standalone ACP TUI driver for exercising an ACP
     agent directly — not a wire adapter.
   - `agentmux-pty` is a `libghostty-vt` smoke POC behind the default-off
     `pty` Cargo feature — not a wire adapter, and never spawned by the
     relay.
   - `agentmux-adapter-tmux` is the live tmux wire adapter; the in-process
-    tmux transport remains the delivery path until activation.
-    Daily operation needs only `agentmux`.
+    tmux transport remains the delivery path for adapter-less
+    targets. Daily operation needs only `agentmux`.
 
 Both host modes use shared, layered runtime roots for configuration
 (`--configuration-directory` / `AGENTMUX_CONFIGURATION_DIRECTORY`,

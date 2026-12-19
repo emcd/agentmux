@@ -62,6 +62,7 @@
 //! re-exports, and callers reaching these through `crate::transports` are
 //! unaffected either way.
 
+mod channel;
 mod choices;
 mod delivery;
 mod dispatch;
@@ -75,6 +76,12 @@ mod transport;
 // re-exporting (rather than redefining) keeps the two in lockstep.
 pub use crate::configuration::PromptReadinessTemplate;
 
+pub use channel::{
+    AdapterChannel, ChannelChoiceHandler, ChannelChoiceOption,
+    ChannelChoiceOutcome, ChannelChoiceRequest, ChannelLookEntry,
+    ChannelLookFreshness, ChannelLookSnapshot, ChannelLookSource,
+    ChannelSubmitMember, ChannelSubmitOutcome,
+};
 pub use choices::{
     ChoiceMade, ChoiceToMake, Chooser, StartupContext, ThingToChoose,
 };

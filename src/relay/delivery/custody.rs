@@ -1,0 +1,379 @@
+//! Supervised ownership + recovery custody on
+//! [`DeliveryContext`]: token-scoped ownership attempts and
+//! committed custody, cross-worker retention of hosts whose
+//! retirement ended unproven, and the per-target mode claim
+//! lifecycle/startup decisions serialize against. Split from
+//! `context.rs` for size.
+
+use super::context::{
+    DeliveryContext, OwnershipClaim, SupervisedOwnerEntry, SupervisedOwnerMode,
+};
+
+impl DeliveryContext {
+    /// Retains a supervised host whose retirement ended
+    /// unproven, keyed by worker key. The retain is the
+    /// cross-worker FailedStop latch: while present, the next
+    /// election for this target must take the host back
+    /// (recovery retire/admit on the same supervisor) before
+    /// any fresh supervisor may launch for it.
+    pub(in crate::relay::delivery) fn retain_supervised_host(
+        &self,
+        key: crate::relay::delivery::async_worker::AsyncWorkerKey,
+        host: crate::relay::delivery::dispatch::SupervisedHost,
+    ) {
+        self.supervised_ownership
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(
+                key.clone(),
+                SupervisedOwnerEntry::Committed {
+                    mode: SupervisedOwnerMode::Supervised,
+                },
+            );
+        self.supervised_recovery
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(key, host);
+    }
+
+    /// Reserves supervised ownership for a target about to
+    /// spawn. See [`OwnershipClaim`] for the outcome algebra:
+    /// the caller that acquired the `Attempt` must commit it on
+    /// Ready or release its token on a proven-clean refusal.
+    pub(in crate::relay::delivery) fn claim_supervised_ownership(
+        &self,
+        key: &crate::relay::delivery::async_worker::AsyncWorkerKey,
+    ) -> OwnershipClaim {
+        let mut ownership = self
+            .supervised_ownership
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match ownership.get(key) {
+            None => {
+                let token = self
+                    .claim_counter
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                ownership.insert(
+                    key.clone(),
+                    SupervisedOwnerEntry::Attempt {
+                        mode: SupervisedOwnerMode::Supervised,
+                        token,
+                    },
+                );
+                OwnershipClaim::Attempt(token)
+            },
+            Some(SupervisedOwnerEntry::Attempt {
+                mode: SupervisedOwnerMode::Supervised,
+                ..
+            }) => OwnershipClaim::AttemptOutstanding,
+            Some(SupervisedOwnerEntry::Attempt {
+                mode: SupervisedOwnerMode::Legacy,
+                ..
+            }) => OwnershipClaim::Denied,
+            Some(SupervisedOwnerEntry::Committed {
+                mode: SupervisedOwnerMode::Supervised,
+            }) => OwnershipClaim::Committed,
+            Some(SupervisedOwnerEntry::Committed {
+                mode: SupervisedOwnerMode::Legacy,
+            }) => OwnershipClaim::Denied,
+        }
+    }
+
+    /// Reserves legacy ownership for a target about to create
+    /// its relay-socket session. See
+    /// [`Self::claim_supervised_ownership`] for the algebra.
+    pub(in crate::relay::delivery) fn claim_legacy_ownership(
+        &self,
+        key: &crate::relay::delivery::async_worker::AsyncWorkerKey,
+    ) -> OwnershipClaim {
+        let mut ownership = self
+            .supervised_ownership
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match ownership.get(key) {
+            None => {
+                let token = self
+                    .claim_counter
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                ownership.insert(
+                    key.clone(),
+                    SupervisedOwnerEntry::Attempt {
+                        mode: SupervisedOwnerMode::Legacy,
+                        token,
+                    },
+                );
+                OwnershipClaim::Attempt(token)
+            },
+            Some(SupervisedOwnerEntry::Attempt {
+                mode: SupervisedOwnerMode::Legacy,
+                ..
+            }) => OwnershipClaim::AttemptOutstanding,
+            Some(SupervisedOwnerEntry::Attempt {
+                mode: SupervisedOwnerMode::Supervised,
+                ..
+            }) => OwnershipClaim::Denied,
+            Some(SupervisedOwnerEntry::Committed {
+                mode: SupervisedOwnerMode::Legacy,
+            }) => OwnershipClaim::Committed,
+            Some(SupervisedOwnerEntry::Committed {
+                mode: SupervisedOwnerMode::Supervised,
+            }) => OwnershipClaim::Denied,
+        }
+    }
+
+    /// Legacy claim for lifecycle callers naming the target by
+    /// parts. See [`Self::claim_legacy_ownership`].
+    pub(crate) fn claim_legacy_ownership_for(
+        &self,
+        namespace: &str,
+        runtime_directory: &std::path::Path,
+        target_session: &str,
+    ) -> OwnershipClaim {
+        let key =
+            crate::relay::delivery::async_worker::registry::build_worker_key(
+                namespace,
+                runtime_directory,
+                target_session,
+            );
+        self.claim_legacy_ownership(&key)
+    }
+
+    /// Commits a supervised attempt to custody after its host
+    /// launched Ready. Token-matched: a stale attempt cannot
+    /// commit over a newer entry.
+    pub(in crate::relay::delivery) fn commit_supervised_ownership(
+        &self,
+        key: &crate::relay::delivery::async_worker::AsyncWorkerKey,
+        token: u64,
+    ) {
+        let mut ownership = self
+            .supervised_ownership
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if matches!(
+            ownership.get(key),
+            Some(SupervisedOwnerEntry::Attempt {
+                mode: SupervisedOwnerMode::Supervised,
+                token: held,
+            }) if *held == token
+        ) {
+            ownership.insert(
+                key.clone(),
+                SupervisedOwnerEntry::Committed {
+                    mode: SupervisedOwnerMode::Supervised,
+                },
+            );
+        }
+    }
+
+    /// Commits a legacy attempt to custody after its session
+    /// was created. Token-matched like
+    /// [`Self::commit_supervised_ownership`].
+    pub(crate) fn commit_legacy_ownership_for(
+        &self,
+        namespace: &str,
+        runtime_directory: &std::path::Path,
+        target_session: &str,
+        token: u64,
+    ) {
+        let key =
+            crate::relay::delivery::async_worker::registry::build_worker_key(
+                namespace,
+                runtime_directory,
+                target_session,
+            );
+        let mut ownership = self
+            .supervised_ownership
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if matches!(
+            ownership.get(&key),
+            Some(SupervisedOwnerEntry::Attempt {
+                mode: SupervisedOwnerMode::Legacy,
+                token: held,
+            }) if *held == token
+        ) {
+            ownership.insert(
+                key.clone(),
+                SupervisedOwnerEntry::Committed {
+                    mode: SupervisedOwnerMode::Legacy,
+                },
+            );
+        }
+    }
+
+    /// Releases ONE supervised attempt after a proven-clean
+    /// startup refusal (config error before spawn, or a
+    /// recovery retire that proved cessation): removes the
+    /// attempt only if it still carries this token, so a stale
+    /// attempt can never clear a newer attempt's claim or
+    /// committed custody.
+    pub(in crate::relay::delivery) fn release_supervised_attempt(
+        &self,
+        key: &crate::relay::delivery::async_worker::AsyncWorkerKey,
+        token: u64,
+    ) {
+        let mut ownership = self
+            .supervised_ownership
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if matches!(
+            ownership.get(key),
+            Some(SupervisedOwnerEntry::Attempt {
+                mode: SupervisedOwnerMode::Supervised,
+                token: held,
+            }) if *held == token
+        ) {
+            ownership.remove(key);
+        }
+    }
+
+    /// Releases ONE legacy attempt after a proven-no-spawn
+    /// creation failure (creation-stage evidence, not mere
+    /// absence). Token-matched like
+    /// [`Self::release_supervised_attempt`]; uncertain failures
+    /// keep the attempt (custody may exist).
+    pub(crate) fn release_legacy_attempt_for(
+        &self,
+        namespace: &str,
+        runtime_directory: &std::path::Path,
+        target_session: &str,
+        token: u64,
+    ) {
+        let key =
+            crate::relay::delivery::async_worker::registry::build_worker_key(
+                namespace,
+                runtime_directory,
+                target_session,
+            );
+        let mut ownership = self
+            .supervised_ownership
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if matches!(
+            ownership.get(&key),
+            Some(SupervisedOwnerEntry::Attempt {
+                mode: SupervisedOwnerMode::Legacy,
+                token: held,
+            }) if *held == token
+        ) {
+            ownership.remove(&key);
+        }
+    }
+
+    /// Clears supervised ownership after a retire PROVED
+    /// cessation (the only clearing condition). Until then the
+    /// claim survives worker exits, in-flight recovery takes,
+    /// and configuration changes. A no-op when legacy mode is
+    /// held (wrong-mode clears never steal the other mode).
+    pub(in crate::relay::delivery) fn clear_supervised_ownership(
+        &self,
+        key: &crate::relay::delivery::async_worker::AsyncWorkerKey,
+    ) {
+        let mut ownership = self
+            .supervised_ownership
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if matches!(
+            ownership.get(key),
+            Some(SupervisedOwnerEntry::Attempt {
+                mode: SupervisedOwnerMode::Supervised,
+                ..
+            }) | Some(SupervisedOwnerEntry::Committed {
+                mode: SupervisedOwnerMode::Supervised,
+            })
+        ) {
+            ownership.remove(key);
+        }
+    }
+
+    /// Clears legacy ownership after its session's custody was
+    /// pruned (the only clearing condition).
+    pub(crate) fn clear_legacy_ownership_for(
+        &self,
+        namespace: &str,
+        runtime_directory: &std::path::Path,
+        target_session: &str,
+    ) {
+        let key =
+            crate::relay::delivery::async_worker::registry::build_worker_key(
+                namespace,
+                runtime_directory,
+                target_session,
+            );
+        let mut ownership = self
+            .supervised_ownership
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if matches!(
+            ownership.get(&key),
+            Some(SupervisedOwnerEntry::Attempt {
+                mode: SupervisedOwnerMode::Legacy,
+                ..
+            }) | Some(SupervisedOwnerEntry::Committed {
+                mode: SupervisedOwnerMode::Legacy,
+            })
+        ) {
+            ownership.remove(&key);
+        }
+    }
+
+    /// Whether this key currently carries supervised ownership.
+    pub(in crate::relay::delivery) fn has_supervised_ownership(
+        &self,
+        key: &crate::relay::delivery::async_worker::AsyncWorkerKey,
+    ) -> bool {
+        matches!(
+            self.supervised_ownership
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .get(key),
+            Some(SupervisedOwnerEntry::Attempt {
+                mode: SupervisedOwnerMode::Supervised,
+                ..
+            }) | Some(SupervisedOwnerEntry::Committed {
+                mode: SupervisedOwnerMode::Supervised,
+            })
+        )
+    }
+
+    /// Whether this target currently carries a supervised
+    /// ownership claim (live, stopping, or recovering).
+    pub(crate) fn has_supervised_ownership_for(
+        &self,
+        namespace: &str,
+        runtime_directory: &std::path::Path,
+        target_session: &str,
+    ) -> bool {
+        let key =
+            crate::relay::delivery::async_worker::registry::build_worker_key(
+                namespace,
+                runtime_directory,
+                target_session,
+            );
+        matches!(
+            self.supervised_ownership
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .get(&key),
+            Some(SupervisedOwnerEntry::Attempt {
+                mode: SupervisedOwnerMode::Supervised,
+                ..
+            }) | Some(SupervisedOwnerEntry::Committed {
+                mode: SupervisedOwnerMode::Supervised,
+            })
+        )
+    }
+
+    /// Takes back a retained supervised host for this key, if
+    /// an unproven retirement parked one here.
+    pub(in crate::relay::delivery) fn take_supervised_host(
+        &self,
+        key: &crate::relay::delivery::async_worker::AsyncWorkerKey,
+    ) -> Option<crate::relay::delivery::dispatch::SupervisedHost> {
+        self.supervised_recovery
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(key)
+    }
+}

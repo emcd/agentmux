@@ -14,7 +14,8 @@ use serde_json::{Value, json};
 use crate::configuration::{BundleMember, TargetConfiguration};
 
 use super::pane::{
-    resolve_active_pane_target, run_tmux_command, run_tmux_command_capture,
+    CaptureFailure, resolve_active_pane_target, run_tmux_command,
+    run_tmux_command_capture, run_tmux_command_capture_staged,
 };
 
 const OWNERSHIP_OPTION_NAME: &str = "@agentmux_owned";
@@ -37,6 +38,45 @@ pub(crate) struct TmuxLifecycleError {
     pub code: String,
     pub message: String,
     pub details: Option<Value>,
+    /// Creation stage the failure came from. Only creation
+    /// errors are stage-classified; every other lifecycle
+    /// error reports `PreSpawn` (the default), which callers
+    /// must not read as creation evidence.
+    pub creation_stage: CreationStage,
+}
+
+/// How far a session creation attempt got, as evidence for
+/// ownership-attempt release decisions: `PreSpawn` = the tmux
+/// command never ran (proven no-spawn, attempt may release);
+/// `NewSessionRefused` = tmux ran and refused creation
+/// (release only with corroborating absence);
+/// `Spawned` = a session was created (custody exists — never
+/// release on later absence alone).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum CreationStage {
+    #[default]
+    PreSpawn,
+    NewSessionRefused,
+    Spawned,
+    /// The client spawned but its outcome is unknown (reap/drain
+    /// failure, or killed by a signal before reporting): the
+    /// creation command may have reached the server. Settles
+    /// like `Spawned` (custody) — never a no-spawn release.
+    UncertainPostSpawn,
+}
+
+/// Classifies a finished tmux client invocation for creation
+/// staging: a signal-terminated client is NOT a server refusal
+/// (the command may have landed), an exited client is.
+fn creation_stage_for_status(
+    status: &std::process::ExitStatus,
+) -> CreationStage {
+    use std::os::unix::process::ExitStatusExt as _;
+    if status.signal().is_some() {
+        CreationStage::UncertainPostSpawn
+    } else {
+        CreationStage::NewSessionRefused
+    }
 }
 
 fn tmux_lifecycle_error(
@@ -48,13 +88,14 @@ fn tmux_lifecycle_error(
         code: code.to_string(),
         message: message.to_string(),
         details,
+        creation_stage: CreationStage::PreSpawn,
     }
 }
 
 pub(crate) fn startup_tmux_member(
     tmux_socket: &Path,
     member: &BundleMember,
-) -> Result<(), (String, String, Option<Value>)> {
+) -> Result<(), TmuxLifecycleError> {
     match session_exists(tmux_socket, member.id.as_str()) {
         Ok(true) => {},
         Ok(false) => {
@@ -66,22 +107,23 @@ pub(crate) fn startup_tmux_member(
                     .and_then(|value| value.as_str())
                     .unwrap_or(error.message.as_str())
                     .to_string();
-                return Err((
-                    "runtime_startup_failed".to_string(),
-                    "failed to create tmux session during startup".to_string(),
+                let mut mapped = tmux_lifecycle_error(
+                    "runtime_startup_failed",
+                    "failed to create tmux session during startup",
                     Some(json!({
                         "session_id": member.id,
                         "cause": cause,
                         "error_code": error.code,
                     })),
-                ));
+                );
+                mapped.creation_stage = error.creation_stage;
+                return Err(mapped);
             }
         },
         Err(reason) => {
-            return Err((
-                "runtime_startup_failed".to_string(),
-                "failed to query tmux session state during startup"
-                    .to_string(),
+            return Err(tmux_lifecycle_error(
+                "runtime_startup_failed",
+                "failed to query tmux session state during startup",
                 Some(json!({
                     "session_id": member.id,
                     "cause": reason,
@@ -92,14 +134,20 @@ pub(crate) fn startup_tmux_member(
 
     match resolve_active_pane_target(tmux_socket, member.id.as_str()) {
         Ok(_) => Ok(()),
-        Err(reason) => Err((
-            "runtime_startup_failed".to_string(),
-            "tmux session is not ready".to_string(),
-            Some(json!({
-                "session_id": member.id,
-                "cause": reason,
-            })),
-        )),
+        Err(reason) => {
+            let mut failure = tmux_lifecycle_error(
+                "runtime_startup_failed",
+                "tmux session is not ready",
+                Some(json!({
+                    "session_id": member.id,
+                    "cause": reason,
+                })),
+            );
+            // The session exists (pane resolution is post-create):
+            // custody evidence, never a no-spawn release.
+            failure.creation_stage = CreationStage::Spawned;
+            Err(failure)
+        },
     }
 }
 
@@ -108,10 +156,28 @@ pub(crate) fn create_member_with_retry(
     member: &BundleMember,
 ) -> Result<(), TmuxLifecycleError> {
     let mut last_error = None::<String>;
+    let mut stage = CreationStage::PreSpawn;
     for attempt in 1..=CREATE_MAX_ATTEMPTS {
         match create_member_once(tmux_socket, member) {
             Ok(()) => return Ok(()),
-            Err(reason) => {
+            Err((attempt_stage, reason)) => {
+                // Aggregate evidence across attempts: once any
+                // attempt spawned (or may have, post-spawn), the
+                // creation may exist no matter what later
+                // attempts report.
+                stage = match (stage, attempt_stage) {
+                    (CreationStage::Spawned, _)
+                    | (_, CreationStage::Spawned) => CreationStage::Spawned,
+                    (CreationStage::UncertainPostSpawn, _)
+                    | (_, CreationStage::UncertainPostSpawn) => {
+                        CreationStage::UncertainPostSpawn
+                    },
+                    (CreationStage::NewSessionRefused, _)
+                    | (_, CreationStage::NewSessionRefused) => {
+                        CreationStage::NewSessionRefused
+                    },
+                    _ => CreationStage::PreSpawn,
+                };
                 let transient = is_transient_tmux_error(reason.as_str());
                 let retryable = transient && attempt < CREATE_MAX_ATTEMPTS;
                 last_error = Some(reason);
@@ -125,32 +191,37 @@ pub(crate) fn create_member_with_retry(
             },
         }
     }
-    Err(tmux_lifecycle_error(
+    let mut failure = tmux_lifecycle_error(
         TMUX_LIFECYCLE_ERROR_CODE,
         "failed to create tmux session during reconciliation",
         Some(json!({
             "session_name": member.id,
             "cause": last_error.unwrap_or_else(|| "unknown tmux error".to_string())
         })),
-    ))
+    );
+    failure.creation_stage = stage;
+    Err(failure)
 }
 
 fn create_member_once(
     tmux_socket: &Path,
     member: &BundleMember,
-) -> Result<(), String> {
-    let start_command =
-        match &member.target {
-            TargetConfiguration::Tmux(target) => target.start_command.as_str(),
-            TargetConfiguration::Acp(_) | TargetConfiguration::Pty(_) => {
-                return Err("cannot create tmux session for non-Tmux target"
-                    .to_string());
-            },
-            TargetConfiguration::Ui | TargetConfiguration::Pubsub => {
-                return Err("cannot create tmux session for ui/pubsub target"
-                    .to_string());
-            },
-        };
+) -> Result<(), (CreationStage, String)> {
+    let start_command = match &member.target {
+        TargetConfiguration::Tmux(target) => target.start_command.as_str(),
+        TargetConfiguration::Acp(_) | TargetConfiguration::Pty(_) => {
+            return Err((
+                CreationStage::PreSpawn,
+                "cannot create tmux session for non-Tmux target".to_string(),
+            ));
+        },
+        TargetConfiguration::Ui | TargetConfiguration::Pubsub => {
+            return Err((
+                CreationStage::PreSpawn,
+                "cannot create tmux session for ui/pubsub target".to_string(),
+            ));
+        },
+    };
 
     let mut arguments = vec![
         "new-session".to_string(),
@@ -181,8 +252,35 @@ fn create_member_once(
         arguments.push(format!("{}={}", entry.name, entry.value));
     }
     arguments.push(start_command.to_string());
-    let created = run_tmux_command(tmux_socket, &arguments)?;
-    let session_id = parse_created_session_id(&created.stdout)?;
+    // Creation-stage evidence: a capture/spawn failure means the
+    // tmux command never ran (proven no-spawn); a non-zero exit
+    // means tmux refused creation (no session from this attempt,
+    // corroborate by absence before releasing); success past
+    // this point means a session exists.
+    let created =
+        match run_tmux_command_capture_staged(tmux_socket, &arguments) {
+            Err(CaptureFailure::SpawnFailed(reason)) => {
+                return Err((CreationStage::PreSpawn, reason));
+            },
+            Err(CaptureFailure::PostSpawnFailed(reason)) => {
+                return Err((CreationStage::UncertainPostSpawn, reason));
+            },
+            Ok(output) if !output.status.success() => {
+                let stderr =
+                    String::from_utf8_lossy(&output.stderr).trim().to_string();
+                return Err((
+                    creation_stage_for_status(&output.status),
+                    if stderr.is_empty() {
+                        "tmux new-session failed".to_string()
+                    } else {
+                        stderr
+                    },
+                ));
+            },
+            Ok(output) => output,
+        };
+    let session_id = parse_created_session_id(&created.stdout)
+        .map_err(|reason| (CreationStage::Spawned, reason))?;
     // Target the ownership inscription at the session id captured above. The
     // id is the only tmux-native handle bound to one specific session: a
     // session-name target does prefix matching, so requesting an absent
@@ -200,7 +298,8 @@ fn create_member_once(
             OWNERSHIP_OPTION_NAME,
             OWNERSHIP_OPTION_VALUE,
         ],
-    )?;
+    )
+    .map_err(|reason| (CreationStage::Spawned, reason))?;
     Ok(())
 }
 
@@ -459,5 +558,34 @@ mod tests {
             "tmux connect error must be missing-session"
         );
         assert!(is_missing_session_error("can't find session: foo"));
+    }
+}
+
+#[cfg(test)]
+mod staging_tests {
+    use std::process::Command;
+
+    use super::{CreationStage, creation_stage_for_status};
+
+    #[test]
+    fn exited_client_is_refusal_signal_killed_client_is_uncertain() {
+        let refused = Command::new("sh")
+            .args(["-c", "exit 3"])
+            .status()
+            .expect("exit child runs");
+        assert_eq!(
+            creation_stage_for_status(&refused),
+            CreationStage::NewSessionRefused
+        );
+
+        let signalled = Command::new("sh")
+            .args(["-c", "kill -TERM $$"])
+            .status()
+            .expect("signalled child runs");
+        assert_eq!(
+            creation_stage_for_status(&signalled),
+            CreationStage::UncertainPostSpawn,
+            "a signal-terminated client may have delivered creation"
+        );
     }
 }

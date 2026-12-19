@@ -8,8 +8,6 @@
 
 use std::sync::Arc;
 use std::sync::OnceLock;
-#[cfg(test)]
-use std::time::Duration;
 
 use tokio::{runtime::Handle, sync::mpsc::UnboundedReceiver};
 
@@ -24,16 +22,17 @@ use crate::relay::delivery::admission::{
     replace_consumer_generation,
 };
 use crate::relay::delivery::async_worker::report_resolved_member;
+use crate::relay::delivery::choice_state::build_acp_chooser;
 use crate::relay::delivery::fence::FenceVerdict;
-#[cfg(test)]
-use crate::relay::supervisor::{
-    BindRefusal, BoundAdapter, RetiredAdapter, Supervisor, TransportFailure,
-};
 use crate::relay::{AsyncDeliveryTask, RelayError, relay_error};
 #[cfg(test)]
 use crate::transports::build_supervisor_config;
-use crate::transports::{DeliveryExecutorContext, TransportImpl};
+use crate::transports::{
+    DeliveryExecutorContext, StartupContext, TransportImpl,
+};
 use crate::{configuration::BundleMember, envelope::PromptBatchSettings};
+#[cfg(test)]
+use std::time::Duration;
 
 use super::super::super::async_worker::{
     AsyncWorkerKey, WorkerOwner, bind_worker_consumer_generation,
@@ -215,193 +214,73 @@ pub(super) struct BuiltGeneration {
     /// The generation this one consumes its target's mailbox under, which the
     /// worker names as outgoing when it builds the next.
     pub(super) binding: ConsumerBinding,
+    /// The supervised adapter generation hosting this target's
+    /// lifecycle and wire traffic, when the member's profile
+    /// carries an adapter registration. `None` for every
+    /// in-process-driver target (the exclusive branch below).
+    pub(super) supervised: Option<SupervisedHost>,
 }
 
-/// Lifecycle host for one target's supervised adapter generations:
-/// one supervisor instance (one resume store) across the worker's
-/// replacements — launch/bind once, then retire/admit per
-/// generation. Traffic over the supervisor pipe is a named
-/// follow-on; this host owns launch, bind, fence, and resume
-/// continuity only, and delivery traffic keeps its existing
-/// transport path until that follow-on lands.
-///
-/// STAGED (activation-gated): exercised only by isolated
-/// lifecycle tests. The delivery worker must NOT launch from
-/// here pre-activation — building the in-process transport for
-/// the same target as well would give one target two payload
-/// owners (shadow spawn). The single-owner flip lands with the
-/// supervisor-pipe traffic follow-on.
-#[cfg(test)]
-pub(super) struct SupervisedHost {
-    supervisor: Supervisor,
-    bound: Option<BoundAdapter>,
-    retired: Option<RetiredAdapter>,
-    grace: Duration,
-}
+pub(crate) mod supervised;
 
 #[cfg(test)]
-impl SupervisedHost {
-    fn launch(member: &BundleMember) -> Result<Self, RelayError> {
-        let config = build_supervisor_config(member).map_err(|error| {
-            relay_error(
-                "runtime_transport_startup_failed",
-                error.reason.as_str(),
-                Some(serde_json::json!({
-                    "target_session": member.id,
-                    "code": error.code,
-                    "details": error.details,
-                })),
-            )
-        })?;
-        Self::launch_with_config(config)
-    }
+pub(super) use supervised::HostLaunchFailure;
+pub(super) use supervised::{
+    SupervisedHost, launch_or_admit_supervised, retire_supervised,
+};
 
-    fn launch_with_config(
-        config: crate::relay::AdapterSupervisorConfig,
-    ) -> Result<Self, RelayError> {
-        let target = config.target_session.clone();
-        let grace = Duration::from_millis(config.handshake_timeout_ms);
-        let supervisor = Supervisor::new(config)
-            .map_err(|failure| failure_to_relay(&target, &failure))?;
-        let bound = supervisor
-            .launch_and_bind()
-            .map_err(|refusal| refusal_to_relay(&target, refusal))?;
-        Ok(Self {
-            supervisor,
-            bound: Some(bound),
-            retired: None,
-            grace,
-        })
-    }
-
-    fn admit(&mut self) -> Result<(), BindRefusal> {
-        let Some(proof) = self.retired.take() else {
-            return Err(BindRefusal::Refused(TransportFailure::binding(
-                "supervised host has no retired proof to admit on",
-                None,
-            )));
-        };
-        match self.supervisor.admit_replacement(&proof) {
-            Ok(bound) => {
-                self.bound = Some(bound);
-                Ok(())
-            },
-            Err(refusal) => {
-                self.retired = Some(proof);
-                Err(refusal)
-            },
-        }
-    }
-
-    /// Retires the bound generation under its supervisor: fence,
-    /// sweep where required, and the verdict. Positive only.
-    fn retire(&mut self) -> bool {
-        let Some(mut bound) = self.bound.take() else {
-            return matches!(
-                self.retired.as_ref().map(|proof| proof.verdict()),
-                Some(FenceVerdict::Positive)
-            );
-        };
-        let positive = match self.supervisor.retire(&mut bound, self.grace) {
-            Ok(proof) => {
-                let positive =
-                    matches!(proof.verdict(), FenceVerdict::Positive);
-                self.retired = Some(proof);
-                positive
-            },
-            Err(_) => false,
-        };
-        self.bound = Some(bound);
-        positive
-    }
-}
-
-#[cfg(test)]
-fn failure_to_relay(target: &str, failure: &TransportFailure) -> RelayError {
-    relay_error(
-        failure.code.as_str(),
-        failure.reason.as_str(),
-        Some(serde_json::json!({
-            "target_session": target,
-            "code": failure.code,
-            "details": failure.details,
-        })),
-    )
-}
-
-#[cfg(test)]
-fn refusal_to_relay(target: &str, refusal: BindRefusal) -> RelayError {
-    match refusal {
-        BindRefusal::Refused(failure) => failure_to_relay(target, &failure),
-        BindRefusal::HelloTimeout => relay_error(
-            "relay.adapter_hello_timeout",
-            "supervised adapter did not complete its handshake",
-            Some(serde_json::json!({ "target_session": target })),
-        ),
-        BindRefusal::Lost(reason) => relay_error(
-            "relay.adapter_lost",
-            reason.as_str(),
-            Some(serde_json::json!({ "target_session": target })),
-        ),
-        BindRefusal::PingFailed(reason) => relay_error(
-            "relay.adapter_ping_failed",
-            reason.as_str(),
-            Some(serde_json::json!({ "target_session": target })),
-        ),
-        BindRefusal::Occupied(reason) => relay_error(
-            "relay.adapter_occupied",
-            reason.as_str(),
-            Some(serde_json::json!({ "target_session": target })),
-        ),
-        BindRefusal::UncertainCleanup { reason, handle } => {
-            // Dropping the handle is the documented wedge: the
-            // child was already terminated best-effort by its
-            // Drop and the slot stays failed/stopped inside the
-            // discarded supervisor instance. The typed refusal
-            // still reaches the triggering task.
-            drop(handle);
-            relay_error(
-                "relay.adapter_uncertain_cleanup",
-                reason.as_str(),
-                Some(serde_json::json!({ "target_session": target })),
-            )
+pub(super) fn source_member(
+    source: &WorkerTransportSource,
+) -> Option<BundleMember> {
+    match source {
+        WorkerTransportSource::Acp(bootstrap) => {
+            Some(bootstrap.target_member.clone())
+        },
+        #[cfg(feature = "pty")]
+        WorkerTransportSource::Pty(bootstrap) => {
+            Some(bootstrap.target_member.clone())
+        },
+        WorkerTransportSource::Direct(context) => {
+            context.target_member.clone()
         },
     }
 }
 
-/// Launches (first generation) or admits (replacement) the
-/// supervised host for `member`, off the async runtime: spawn and
-/// handshake are blocking calls with their own bounds.
-#[cfg(test)]
-async fn launch_or_admit_supervised(
-    existing: Option<SupervisedHost>,
-    member: &BundleMember,
-) -> Result<Option<SupervisedHost>, RelayError> {
-    if member.adapter.is_none() {
-        return Ok(None);
+/// Startup inputs for the wire branch: namespace, runtime
+/// directory, and the per-bundle choices pending bound. ACP
+/// election carries the bound; terminal elections never raise
+/// choices, so they take the relay-file default (256 — see
+/// `relay_file::DEFAULT_CHOICES_PENDING_MAX`).
+fn source_startup_inputs(
+    source: &WorkerTransportSource,
+    key: &AsyncWorkerKey,
+) -> (String, std::path::PathBuf, usize) {
+    const DEFAULT_CHOICES_PENDING_MAX: usize = 256;
+    match source {
+        WorkerTransportSource::Acp(bootstrap) => (
+            key.namespace.clone(),
+            bootstrap.runtime_directory.clone(),
+            bootstrap.choices_pending_max,
+        ),
+        #[cfg(feature = "pty")]
+        WorkerTransportSource::Pty(bootstrap) => (
+            bootstrap.namespace.clone(),
+            bootstrap.runtime_directory.clone(),
+            DEFAULT_CHOICES_PENDING_MAX,
+        ),
+        WorkerTransportSource::Direct(context) => (
+            context.namespace.clone(),
+            context.runtime_directory.clone(),
+            DEFAULT_CHOICES_PENDING_MAX,
+        ),
     }
-    let member = member.clone();
-    let target = member.id.clone();
-    let joined = tokio::task::spawn_blocking(move || match existing {
-        Some(mut host) => {
-            host.admit()
-                .map_err(|refusal| refusal_to_relay(&member.id, refusal))?;
-            Ok(host)
-        },
-        None => SupervisedHost::launch(&member),
-    })
-    .await;
-    match joined {
-        Ok(result) => result.map(Some),
-        Err(join_error) => Err(relay_error(
-            "runtime_transport_startup_failed",
-            "supervised adapter launch panicked",
-            Some(serde_json::json!({
-                "target_session": target,
-                "details": join_error.to_string(),
-            })),
-        )),
-    }
+}
+
+fn source_runtime_directory(
+    source: &WorkerTransportSource,
+    key: &AsyncWorkerKey,
+) -> std::path::PathBuf {
+    source_startup_inputs(source, key).1
 }
 
 /// Builds one generation: the identity it consumes under, the doorbell the relay
@@ -443,7 +322,25 @@ pub(super) async fn build_generation(
     batch_settings: PromptBatchSettings,
     readiness_changed: &std::sync::Arc<tokio::sync::Notify>,
     step: ConsumerGenerationStep,
+    supervised: Option<SupervisedHost>,
 ) -> Result<BuiltGeneration, RelayError> {
+    // Custody latch BEFORE generation issuance: a target with
+    // retained recovery custody (unproven supervised cessation)
+    // must not issue a new generation on any path that would
+    // bypass the retained supervisor — including an adapter-less
+    // build after a profile change removed the registration.
+    // The supervised branch below takes custody back itself.
+    let supervised_member =
+        source_member(source).filter(|member| member.adapter.is_some());
+    if supervised_member.is_none() && delivery.has_supervised_ownership(key) {
+        return Err(relay_error(
+            "relay.supervised_failed_stop",
+            "supervised cessation unproven and retained in recovery              custody; new delivery refused until recovery retire              proves cessation",
+            Some(serde_json::json!({
+                "target_session": key.target_session,
+            })),
+        ));
+    }
     let target = consumer_target(key);
     let generation = issue_consumer_generation(delivery, &target, step)?;
     // Recorded on the registry entry in the same breath as it is issued, because
@@ -464,13 +361,133 @@ pub(super) async fn build_generation(
     let binding = ConsumerBinding::new(target.clone(), generation);
     let doorbell = register_generation_doorbell(delivery, &target);
     let executor = executor_context(delivery, &binding, doorbell);
-    // Pre-activation staging: a member whose profile names an
-    // adapter registration still builds its in-process transport
-    // here, exactly once. The staged SupervisedHost launches
-    // nothing on this path until the single-owner flip lands
-    // with the supervisor-pipe traffic follow-on — launching it
-    // beside the in-process driver would shadow-spawn a second
-    // payload owner for the same target.
+    // Single-owner activation: a member whose profile carries
+    // an adapter registration builds the supervised host and
+    // its wire transport here — and never an in-process
+    // transport. The branch is exclusive by construction, so a
+    // target can never have two payload owners live (the
+    // pre-activation shadow-spawn shape is structurally gone).
+    // Adapter-less members fall through to the in-process build
+    // below, byte-identical to before.
+    if let Some(member) = supervised_member.clone() {
+        // Custody source: a replacement threads its host through
+        // the parameter; a fresh election (Claim) takes any
+        // retained host back here — after issuance, so an
+        // issuance failure above can never strand custody.
+        let supervised = match supervised {
+            Some(host) => Some(host),
+            None => delivery.take_supervised_host(key),
+        };
+        let host =
+            launch_or_admit_supervised(supervised, &member, delivery, key)
+                .await?;
+        let Some(mut host) = host else {
+            return Err(relay_error(
+                "runtime_transport_startup_failed",
+                "supervised member produced no adapter host",
+                Some(serde_json::json!({
+                    "target_session": member.id,
+                })),
+            ));
+        };
+        let Some(channel) = host.channel() else {
+            if host.retire() {
+                delivery.clear_supervised_ownership(key);
+            } else {
+                delivery.retain_supervised_host(key.clone(), host);
+            }
+            return Err(relay_error(
+                "runtime_transport_startup_failed",
+                "supervised host has no bound generation to serve traffic",
+                Some(serde_json::json!({
+                    "target_session": member.id,
+                })),
+            ));
+        };
+        let mut transport = TransportImpl::wire(
+            member.target.session_type(),
+            channel,
+            executor,
+        );
+        let (namespace, runtime_directory, pending_max) =
+            source_startup_inputs(source, key);
+        let member_id = member.id.clone();
+        let started = transport.startup(StartupContext {
+            namespace,
+            runtime_directory,
+            target_member: member,
+            choose: build_acp_chooser(
+                Arc::clone(delivery),
+                key.namespace.clone(),
+                source_runtime_directory(source, key),
+                pending_max,
+            ),
+        });
+        if started.is_ok() {
+            // Record registry readiness: bring-up polls it (the
+            // in-process pty path mirrors readiness transitions
+            // from its prompt probe; the wire startup already
+            // proved the adapter bound and reachable).
+            crate::relay::delivery::async_worker::set_worker_readiness(
+                delivery.async_registry(),
+                &key.namespace,
+                &source_runtime_directory(source, key),
+                &member_id,
+                crate::relay::WorkerReadinessState::Available,
+            );
+            // Publish the wire look handle for this generation:
+            // the look path prefers it over the config-built
+            // tmux view for supervised members (their panes live
+            // on the adapter's private socket).
+            crate::relay::delivery::async_worker::install_wire_worker_output_view(
+                delivery.async_registry(),
+                owner,
+                &key.namespace,
+                &source_runtime_directory(source, key),
+                &member_id,
+                transport.give_output(),
+            );
+        }
+        if let Err(error) = started {
+            // Post-bind build failure: retire the bound
+            // generation under fence proof before surfacing —
+            // never abandon a live adapter behind a failed
+            // construction. Unproven cessation retains the host
+            // in recovery custody (cross-worker latch).
+            if !host.retire() {
+                delivery.retain_supervised_host(key.clone(), host);
+                return Err(relay_error(
+                    error.code.as_str(),
+                    error.reason.as_str(),
+                    Some(serde_json::json!({
+                        "target_session": member_id,
+                        "code": error.code,
+                        "details": error.details,
+                    })),
+                ));
+            }
+            delivery.clear_supervised_ownership(key);
+            return Err(relay_error(
+                error.code.as_str(),
+                error.reason.as_str(),
+                Some(serde_json::json!({
+                    "target_session": member_id,
+                    "code": error.code,
+                    "details": error.details,
+                })),
+            ));
+        }
+        return Ok(BuiltGeneration {
+            transport,
+            binding,
+            supervised: Some(host),
+        });
+    }
+    // A host threaded in for an adapter-less member cannot
+    // occur (replacement sources are generation-stable), but
+    // dropping it here is the safe direction: its Drop still
+    // terminates any bound child best-effort.
+    drop(supervised);
     let transport = build_transport(
         delivery,
         key,
@@ -481,7 +498,11 @@ pub(super) async fn build_generation(
         executor,
     )
     .await?;
-    Ok(BuiltGeneration { transport, binding })
+    Ok(BuiltGeneration {
+        transport,
+        binding,
+        supervised: None,
+    })
 }
 
 /// What the relay injects so this generation's executor can consume its target.
@@ -706,196 +727,4 @@ async fn build_transport(
 }
 
 #[cfg(test)]
-mod tests {
-    use std::path::PathBuf;
-
-    use crate::configuration::{
-        AcpChannel, AcpTargetConfiguration, AdapterLaunchRecord,
-        TargetConfiguration,
-    };
-
-    use super::*;
-
-    fn reference_adapter() -> PathBuf {
-        let mut path = std::env::current_exe().expect("test executable path");
-        path.pop();
-        if path.file_name().and_then(|name| name.to_str()) == Some("deps") {
-            path.pop();
-        }
-        path.join("agentmux-adapter")
-    }
-
-    #[test]
-    fn supervised_host_launches_retires_and_admits() {
-        let _serial = crate::relay::supervisor::GROUP_TEST_SERIALIZER
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let dir = tempfile::TempDir::new().expect("tempdir");
-        let script = dir.path().join("adapter.toml");
-        std::fs::write(&script, "[clock]\nadvances_ms = []\n")
-            .expect("fixture writes");
-        let member = BundleMember {
-            id: "alpha".to_string(),
-            name: None,
-            working_directory: Some(dir.path().to_path_buf()),
-            target: TargetConfiguration::Acp(AcpTargetConfiguration {
-                channel: AcpChannel::Stdio,
-                command: Some("opencode acp".to_string()),
-                url: None,
-                headers: Vec::new(),
-            }),
-            coder_session_id: None,
-            policy_id: None,
-            environment: Vec::new(),
-            adapter: Some(AdapterLaunchRecord {
-                registration: "reference".to_string(),
-                executable: reference_adapter(),
-                arguments: Vec::new(),
-            }),
-        };
-        // The mapped config is the host's launch shape; the
-        // reference adapter additionally needs its fixture script
-        // (and rejects the acp mapping's --agent-command), so the
-        // test substitutes its args wholesale. Real ACP adapters
-        // take --agent-command instead. The ACP mapping is used
-        // here because it is the cooperative (sweep-free) shape:
-        // retire must certify Positive on this path, while
-        // sweep-required deployments downgrade by design.
-        let mut config =
-            build_supervisor_config(&member).expect("mapping builds");
-        config.args =
-            vec!["--script".to_string(), script.display().to_string()];
-        let mut host =
-            SupervisedHost::launch_with_config(config).expect("host launches");
-        assert_eq!(
-            host.bound.as_ref().expect("bound").generation(),
-            1,
-            "first launch binds generation 1"
-        );
-        assert!(host.retire(), "retire proves cessation");
-        assert!(
-            host.retired
-                .as_ref()
-                .is_some_and(|proof| proof.unswept_payloads().is_empty()),
-            "positive retire records no unswept payloads"
-        );
-        host.admit().expect("admit on the positive proof");
-        assert_eq!(
-            host.bound.as_ref().expect("bound").generation(),
-            2,
-            "admission issues generation 2 on the same store"
-        );
-        assert!(host.retire(), "second retire also proves cessation");
-    }
-
-    #[tokio::test]
-    async fn supervised_launch_is_absent_without_adapter_identity() {
-        let member = BundleMember {
-            id: "alpha".to_string(),
-            name: None,
-            working_directory: None,
-            target: TargetConfiguration::Acp(AcpTargetConfiguration {
-                channel: AcpChannel::Stdio,
-                command: Some("opencode acp".to_string()),
-                url: None,
-                headers: Vec::new(),
-            }),
-            coder_session_id: None,
-            policy_id: None,
-            environment: Vec::new(),
-            adapter: None,
-        };
-        let host = launch_or_admit_supervised(None, &member)
-            .await
-            .expect("no adapter identity launches nothing");
-        assert!(host.is_none(), "in-process driver path stays unhosted");
-    }
-
-    /// Pre-activation staging pin: a member whose profile carries
-    /// an adapter registration builds its in-process transport
-    /// exactly once and launches NO adapter process. The staged
-    /// host stays exercised only by the isolated lifecycle tests
-    /// above until the single-owner flip lands with the
-    /// supervisor-pipe traffic follow-on; launching it here
-    /// beside the in-process driver would shadow-spawn a second
-    /// payload owner for the same target.
-    #[tokio::test]
-    async fn supervised_member_builds_in_process_only_pre_activation() {
-        let dir = tempfile::TempDir::new().expect("tempdir");
-        let counter = dir.path().join("adapter-launched");
-        let counting_adapter = dir.path().join("counting-adapter");
-        std::fs::write(
-            &counting_adapter,
-            format!(
-                "#!/bin/sh\necho launched >> \"{}\"\nexec sleep 30\n",
-                counter.display()
-            ),
-        )
-        .expect("counting adapter writes");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(
-                &counting_adapter,
-                std::fs::Permissions::from_mode(0o755),
-            )
-            .expect("counting adapter chmod");
-        }
-        let member = BundleMember {
-            id: "alpha".to_string(),
-            name: None,
-            working_directory: None,
-            target: TargetConfiguration::Ui,
-            coder_session_id: None,
-            policy_id: None,
-            environment: Vec::new(),
-            adapter: Some(AdapterLaunchRecord {
-                registration: "counting".to_string(),
-                executable: counting_adapter,
-                arguments: Vec::new(),
-            }),
-        };
-        let delivery = Arc::new(DeliveryContext::new(Default::default()));
-        let runtime_directory = dir.path().join("runtime");
-        let key =
-            crate::relay::delivery::async_worker::registry::build_worker_key(
-                "ns",
-                &runtime_directory,
-                "alpha",
-            );
-        let (sender, _receiver) = tokio::sync::mpsc::unbounded_channel();
-        let owner =
-            crate::relay::delivery::async_worker::registry::register_worker(
-                delivery.async_registry(),
-                key.clone(),
-                sender,
-                Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-                false,
-            );
-        let source = WorkerTransportSource::Direct(WorkerTransportContext {
-            namespace: "ns".to_string(),
-            runtime_directory,
-            target_session: "alpha".to_string(),
-            target_member: Some(member),
-        });
-        let built = build_generation(
-            &delivery,
-            &key,
-            owner,
-            &source,
-            PromptBatchSettings::default(),
-            &Arc::new(tokio::sync::Notify::new()),
-            ConsumerGenerationStep::Claim,
-        )
-        .await
-        .expect("supervised member builds on the in-process path");
-        assert!(
-            matches!(built.transport, TransportImpl::Ui(_)),
-            "the one payload owner pre-activation is in-process"
-        );
-        assert!(
-            !counter.exists(),
-            "no adapter process launched on the worker path"
-        );
-    }
-}
+mod tests;

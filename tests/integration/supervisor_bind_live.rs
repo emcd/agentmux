@@ -73,7 +73,7 @@ fn bind_and_retire(
         directory.path(),
     ))
     .expect("config validates");
-    let mut bound = match supervisor.launch_and_bind() {
+    let bound = match supervisor.launch_and_bind() {
         Ok(bound) => bound,
         Err(BindRefusal::Refused(failure)) => panic!(
             "live adapter must bind: {} ({})",
@@ -90,7 +90,7 @@ fn bind_and_retire(
         bound.has_exited() == Some(false),
         "bound live adapter stays up after ping proof",
     );
-    match supervisor.retire(&mut bound, Duration::from_secs(15)) {
+    match supervisor.retire(&bound, Duration::from_secs(15)) {
         Ok(retired) => {
             assert!(
                 matches!(retired.verdict(), FenceVerdict::Positive),
@@ -165,7 +165,7 @@ fn bind_retire_and_prove_no_survivors(
         directory.path(),
     ))
     .expect("config validates");
-    let mut bound = match supervisor.launch_and_bind() {
+    let bound = match supervisor.launch_and_bind() {
         Ok(bound) => bound,
         Err(BindRefusal::Refused(failure)) => panic!(
             "live adapter must bind: {} ({})",
@@ -176,7 +176,7 @@ fn bind_retire_and_prove_no_survivors(
     // The payload must genuinely be alive before retire: otherwise
     // the no-survivor assertion afterwards proves nothing.
     await_payload_present(marker);
-    match supervisor.retire(&mut bound, Duration::from_secs(20)) {
+    match supervisor.retire(&bound, Duration::from_secs(20)) {
         Ok(retired) => {
             assert!(
                 matches!(retired.verdict(), FenceVerdict::Positive),
@@ -185,13 +185,13 @@ fn bind_retire_and_prove_no_survivors(
             // Replacement rides the same proof: admit the next
             // generation, bind a fresh payload set, and retire it
             // again — still with no survivors at the end.
-            let mut bound = match supervisor.admit_replacement(&retired) {
+            let bound = match supervisor.admit_replacement(&retired) {
                 Ok(bound) => bound,
                 Err(other) => panic!("replacement must admit: {other:?}"),
             };
             assert_eq!(bound.generation(), 2);
             await_payload_present(marker);
-            match supervisor.retire(&mut bound, Duration::from_secs(20)) {
+            match supervisor.retire(&bound, Duration::from_secs(20)) {
                 Ok(retired) => {
                     assert!(
                         matches!(retired.verdict(), FenceVerdict::Positive),

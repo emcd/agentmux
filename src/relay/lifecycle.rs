@@ -26,6 +26,7 @@ use crate::relay::authorization::{
     choices_pending_max, load_authorization_context,
 };
 use crate::relay::delivery::DeliveryContext;
+use crate::relay::delivery::context::OwnershipClaim;
 #[cfg(feature = "pty")]
 use crate::relay::delivery::initialize_pty_target_for_startup;
 use crate::relay::delivery::{
@@ -33,7 +34,7 @@ use crate::relay::delivery::{
     wait_for_bundle_workers_stopped,
 };
 use crate::tmux::lifecycle::{
-    TmuxLifecycleError, cleanup_tmux_server_when_unowned,
+    CreationStage, TmuxLifecycleError, cleanup_tmux_server_when_unowned,
     create_member_with_retry, list_owned_sessions, prune_owned_session,
     session_exists, startup_tmux_member,
 };
@@ -334,14 +335,40 @@ pub(super) fn reconcile_loaded_bundle(
     register_configured_bundle_principals(delivery, bundle)?;
     let mut members = members_for_spawn(bundle, paths);
     members.sort_by(|left, right| left.id.cmp(&right.id));
+    // Supervised (adapter-registered) tmux members are NOT
+    // configured legacy sessions: their payloads live on the
+    // adapter's private socket, so any pre-existing relay-socket
+    // session for them is stale-owned custody and prunes below
+    // before first-send election starts the replacement.
+    // A custody-retained member (unproven supervised
+    // cessation parked in recovery) is likewise excluded even
+    // after a profile change removed its registration: its
+    // legacy session, if one somehow exists, prunes as
+    // stale-owned below, and none is recreated.
     let configured_sessions = members
         .iter()
         .filter(|member| matches!(member.target, TargetConfiguration::Tmux(_)))
+        .filter(|member| member.adapter.is_none())
+        .filter(|member| {
+            !delivery.has_supervised_ownership_for(
+                &bundle.bundle_name,
+                runtime_directory,
+                &member.id,
+            )
+        })
         .map(|member| member.id.clone())
         .collect::<HashSet<_>>();
     let missing = members
         .iter()
         .filter(|member| matches!(member.target, TargetConfiguration::Tmux(_)))
+        .filter(|member| member.adapter.is_none())
+        .filter(|member| {
+            !delivery.has_supervised_ownership_for(
+                &bundle.bundle_name,
+                runtime_directory,
+                &member.id,
+            )
+        })
         .filter_map(|member| match session_exists(tmux_socket, &member.id) {
             Ok(true) => None,
             Ok(false) => Some(Ok(member.clone())),
@@ -352,6 +379,14 @@ pub(super) fn reconcile_loaded_bundle(
             ))),
         })
         .collect::<Result<Vec<_>, _>>()?;
+    // Legacy ownership is claimed per creation ATTEMPT below
+    // (check-and-reserve against the same target authority
+    // supervised launches reserve), never bulk-reserved here:
+    // a reservation taken before later fallible operations
+    // would strand unstarted claims. A proven-no-spawn
+    // creation failure releases only that attempt's token; an
+    // uncertain failure preserves the claim (custody may
+    // exist); success commits it until prune.
 
     let mut report = ReconciliationReport::default();
 
@@ -362,6 +397,11 @@ pub(super) fn reconcile_loaded_bundle(
     stale_owned.sort();
     for session_name in stale_owned {
         prune_owned_session(tmux_socket, &session_name)?;
+        delivery.clear_legacy_ownership_for(
+            &bundle.bundle_name,
+            runtime_directory,
+            &session_name,
+        );
         report.pruned_sessions.push(session_name);
     }
 
@@ -389,14 +429,47 @@ pub(super) fn reconcile_loaded_bundle(
     }
 
     if let Some(bootstrap_member) = missing.first().cloned() {
-        match create_member_with_retry(tmux_socket, &bootstrap_member) {
-            Ok(()) => {
-                report.bootstrap_session = Some(bootstrap_member.id.clone());
-                report.created_sessions.push(bootstrap_member.id.clone());
-            },
-            Err(error) => report
-                .failed_startups
-                .push(creation_failure_record(&bootstrap_member, &error)),
+        // Supervised ownership landed first (or was already
+        // held): the adapter owns this payload; creating a
+        // legacy session would dual-own it. Skip silently —
+        // not a startup failure. A concurrent attempt in flight
+        // likewise skips: this pass neither starts nor rolls
+        // back the outstanding creation.
+        if let OwnershipClaim::Attempt(token) = delivery
+            .claim_legacy_ownership_for(
+                &bundle.bundle_name,
+                runtime_directory,
+                &bootstrap_member.id,
+            )
+        {
+            match create_member_with_retry(tmux_socket, &bootstrap_member) {
+                Ok(()) => {
+                    delivery.commit_legacy_ownership_for(
+                        &bundle.bundle_name,
+                        runtime_directory,
+                        &bootstrap_member.id,
+                        token,
+                    );
+                    report.bootstrap_session =
+                        Some(bootstrap_member.id.clone());
+                    report.created_sessions.push(bootstrap_member.id.clone());
+                },
+                Err(error) => {
+                    settle_legacy_attempt(
+                        delivery,
+                        &bundle.bundle_name,
+                        runtime_directory,
+                        &bootstrap_member.id,
+                        token,
+                        error.creation_stage,
+                        tmux_socket,
+                    );
+                    report.failed_startups.push(creation_failure_record(
+                        &bootstrap_member,
+                        &error,
+                    ));
+                },
+            }
         }
     }
 
@@ -404,13 +477,42 @@ pub(super) fn reconcile_loaded_bundle(
     if !remaining.is_empty() {
         let mut handles = Vec::with_capacity(remaining.len());
         for member in remaining {
+            let OwnershipClaim::Attempt(token) = delivery
+                .claim_legacy_ownership_for(
+                    &bundle.bundle_name,
+                    runtime_directory,
+                    &member.id,
+                )
+            else {
+                continue;
+            };
             let tmux_socket = tmux_socket.to_path_buf();
+            let delivery_thread = Arc::clone(delivery);
+            let bundle_name_thread = bundle.bundle_name.clone();
+            let runtime_thread = runtime_directory.to_path_buf();
             handles.push(thread::spawn(move || {
                 match create_member_with_retry(&tmux_socket, &member) {
-                    Ok(()) => Ok(member.id.clone()),
+                    Ok(()) => {
+                        delivery_thread.commit_legacy_ownership_for(
+                            &bundle_name_thread,
+                            &runtime_thread,
+                            &member.id,
+                            token,
+                        );
+                        Ok(member.id.clone())
+                    },
                     // Boxed so the failure path does not widen every worker's
                     // result to the size of a whole failure record.
                     Err(error) => {
+                        settle_legacy_attempt(
+                            &delivery_thread,
+                            &bundle_name_thread,
+                            &runtime_thread,
+                            &member.id,
+                            token,
+                            error.creation_stage,
+                            &tmux_socket,
+                        );
                         Err(Box::new(creation_failure_record(&member, &error)))
                     },
                 }
@@ -443,8 +545,22 @@ pub(super) fn reconcile_loaded_bundle(
     // Counting creations instead would call a bundle healthy on the strength of
     // `new-session` returning, and would report a target `up` never tried to
     // start as one that failed.
+    // Supervised members are excluded from eager bring-up:
+    // their worker (and adapter) elects on first send through
+    // the same generation build every other target uses, so
+    // exactly one payload owner ever starts for them. They are
+    // neither failed nor counted ready here — readiness arrives
+    // with their first election.
     let pending = members
         .iter()
+        .filter(|member| member.adapter.is_none())
+        .filter(|member| {
+            !delivery.has_supervised_ownership_for(
+                &bundle.bundle_name,
+                runtime_directory,
+                &member.id,
+            )
+        })
         .filter(|member| {
             !report
                 .failed_startups
@@ -527,6 +643,58 @@ fn member_failure_record(
 
 /// Brings one configured member to ready state, or reports why it could not.
 ///
+/// Settles one legacy creation attempt by creation-stage
+/// evidence: pre-spawn failures release the attempt;
+/// new-session refusals release only when the session is
+/// demonstrably absent (corroboration, never absence alone
+/// after a spawn); spawned failures commit custody (a session
+/// was created — later absence by name does not unwind it).
+fn settle_legacy_attempt(
+    delivery: &Arc<DeliveryContext>,
+    bundle_name: &str,
+    runtime_directory: &Path,
+    member_id: &str,
+    token: u64,
+    stage: CreationStage,
+    tmux_socket: &Path,
+) {
+    match stage {
+        CreationStage::PreSpawn => {
+            delivery.release_legacy_attempt_for(
+                bundle_name,
+                runtime_directory,
+                member_id,
+                token,
+            );
+        },
+        CreationStage::NewSessionRefused => {
+            if matches!(session_exists(tmux_socket, member_id), Ok(false)) {
+                delivery.release_legacy_attempt_for(
+                    bundle_name,
+                    runtime_directory,
+                    member_id,
+                    token,
+                );
+            } else {
+                delivery.commit_legacy_ownership_for(
+                    bundle_name,
+                    runtime_directory,
+                    member_id,
+                    token,
+                );
+            }
+        },
+        CreationStage::Spawned | CreationStage::UncertainPostSpawn => {
+            delivery.commit_legacy_ownership_for(
+                bundle_name,
+                runtime_directory,
+                member_id,
+                token,
+            );
+        },
+    }
+}
+
 /// The single per-member bring-up step, shared by the startup pass and the
 /// reconcile/`up` pass. The two have to agree about what starting a member
 /// *means*, not merely about how to observe one: a transport the startup path
@@ -544,9 +712,70 @@ fn startup_member(
     member: &BundleMember,
     choices_pending_max: usize,
 ) -> Result<(), (String, String, Option<serde_json::Value>)> {
+    // Supervised members never start through legacy bring-up
+    // paths (tmux session creation, ACP bootstrap, pty election
+    // would each spawn a second payload owner beside the wire
+    // election). Deferred to first-send election, which builds
+    // host + wire transport exclusively.
+    if member.adapter.is_some()
+        || delivery.has_supervised_ownership_for(
+            bundle_name,
+            runtime_directory,
+            &member.id,
+        )
+    {
+        return Ok(());
+    }
     match &member.target {
         TargetConfiguration::Tmux(_) => {
-            startup_tmux_member(tmux_socket, member)
+            // Same per-attempt check-and-reserve as reconcile
+            // creation: claim before creating, settle by
+            // creation-stage evidence on failure.
+            match delivery.claim_legacy_ownership_for(
+                bundle_name,
+                runtime_directory,
+                &member.id,
+            ) {
+                OwnershipClaim::Attempt(token) => {
+                    match startup_tmux_member(tmux_socket, member) {
+                        Ok(()) => {
+                            delivery.commit_legacy_ownership_for(
+                                bundle_name,
+                                runtime_directory,
+                                &member.id,
+                                token,
+                            );
+                            Ok(())
+                        },
+                        Err(error) => {
+                            settle_legacy_attempt(
+                                delivery,
+                                bundle_name,
+                                runtime_directory,
+                                &member.id,
+                                token,
+                                error.creation_stage,
+                                tmux_socket,
+                            );
+                            Err((error.code, error.message, error.details))
+                        },
+                    }
+                },
+                // Committed custody: startup checks/creates under
+                // the existing claim. Outstanding attempt or
+                // supervised ownership: skip — never start a
+                // second creation or roll back the first.
+                OwnershipClaim::Committed => {
+                    match startup_tmux_member(tmux_socket, member) {
+                        Ok(()) => Ok(()),
+                        Err(error) => {
+                            Err((error.code, error.message, error.details))
+                        },
+                    }
+                },
+                OwnershipClaim::AttemptOutstanding
+                | OwnershipClaim::Denied => Ok(()),
+            }
         },
         TargetConfiguration::Acp(_) => initialize_acp_target_for_startup(
             delivery,
@@ -684,4 +913,68 @@ fn startup_timestamp() -> String {
     OffsetDateTime::now_utc()
         .format(&Rfc3339)
         .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_string())
+}
+
+#[cfg(test)]
+mod settle_tests {
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::relay::delivery::context::OwnershipClaim;
+
+    #[test]
+    fn uncertain_post_spawn_settlement_keeps_claim() {
+        let delivery = Arc::new(DeliveryContext::new(Default::default()));
+        let runtime = Path::new("/tmp");
+        let OwnershipClaim::Attempt(token) =
+            delivery.claim_legacy_ownership_for("ns", runtime, "alpha")
+        else {
+            panic!("legacy attempt acquired");
+        };
+        settle_legacy_attempt(
+            &delivery,
+            "ns",
+            runtime,
+            "alpha",
+            token,
+            CreationStage::UncertainPostSpawn,
+            Path::new("/tmp/nonexistent-tmux.sock"),
+        );
+        // Custody committed, not released: a supervised claim is
+        // still denied and a legacy re-claim observes committed
+        // custody (not a fresh attempt).
+        assert_eq!(
+            delivery.claim_legacy_ownership_for("ns", runtime, "alpha"),
+            OwnershipClaim::Committed
+        );
+    }
+
+    #[test]
+    fn pre_spawn_settlement_releases_attempt() {
+        let delivery = Arc::new(DeliveryContext::new(Default::default()));
+        let runtime = Path::new("/tmp");
+        let OwnershipClaim::Attempt(token) =
+            delivery.claim_legacy_ownership_for("ns", runtime, "beta")
+        else {
+            panic!("legacy attempt acquired");
+        };
+        settle_legacy_attempt(
+            &delivery,
+            "ns",
+            runtime,
+            "beta",
+            token,
+            CreationStage::PreSpawn,
+            Path::new("/tmp/nonexistent-tmux.sock"),
+        );
+        // Released: the next legacy claim is a fresh attempt,
+        // not committed custody and not the stale token.
+        match delivery.claim_legacy_ownership_for("ns", runtime, "beta") {
+            OwnershipClaim::Attempt(fresh) => assert_ne!(fresh, token),
+            other => {
+                panic!("expected fresh attempt after release, got {other:?}")
+            },
+        }
+    }
 }
