@@ -28,6 +28,6 @@
 
 ## 5. Validation + docs
 
-- [ ] 5.1 Integration coverage: supervised-profile bind/fence cycle with the reference adapter; sweep unit + double-fork ordering tests (landed with the fence); regression: driver path unchanged. [Live worker-path end-to-end coverage through real delivery waits on the pipe-traffic activation; supervisor/host cycles are covered in-tree.]
+- [x] 5.1 Integration coverage: supervised-profile bind/fence cycle with the reference adapter; sweep unit + double-fork ordering tests (landed with the fence); regression: driver path unchanged. [Live worker-path end-to-end coverage through real delivery waits on the pipe-traffic activation; supervisor/host cycles are covered in-tree.]
 - [x] 5.2 Update `src/relay/supervisor/README.md`, `src/configuration/README.md`, and the maintainer configuration guide for profiles/registry and the retired `--profile` launch flag.
 - [x] 5.3 `openspec validate --all --strict` green; full nextest green; packet to Tier-1.

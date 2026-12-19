@@ -155,11 +155,16 @@ impl GenerationFence for WireTransport {
     }
 
     fn generation_ceased(&self) -> bool {
+        // Transport-fence cessation: executor finished and the
+        // child exited (pipe at EOF). The full group-empty /
+        // sweep proof is the owner retire's to make before any
+        // replacement admits — this answer only ever gates
+        // reaching that retire, never admission itself.
         let executor_done = self
             .executor
             .as_ref()
             .is_none_or(thread::JoinHandle::is_finished);
-        executor_done && self.channel.generation_ceased()
+        executor_done && self.channel.generation_exited()
     }
 }
 
@@ -579,6 +584,10 @@ mod tests {
             self.ceased.load(Ordering::SeqCst)
         }
 
+        fn generation_exited(&self) -> bool {
+            self.ceased.load(Ordering::SeqCst)
+        }
+
         fn fenced(&self) -> bool {
             self.fenced.load(Ordering::SeqCst)
         }
@@ -842,6 +851,76 @@ mod tests {
             }
         );
         transport.shutdown();
+    }
+
+    #[test]
+    fn fence_lifecycle_reaches_ceased_after_exit() {
+        use crate::transports::Chooser;
+
+        let channel = Arc::new(FakeChannel::new(vec!["default".to_string()]));
+        let mut transport = WireTransport::new(
+            SessionType::Tmux,
+            channel.clone(),
+            crate::transports::DeliveryExecutorContext {
+                consumer: Arc::new(NeverConsumer),
+                doorbell: crate::protocol::DeliveryDoorbell::new(),
+                poll_interval: Duration::from_millis(10),
+                unreachable_dwell: Duration::from_secs(60),
+            },
+        );
+        let chooser: Chooser = Arc::new(|_| ChoiceMade::Cancelled {
+            decided_by: "relay".to_string(),
+            reason_code: "shutdown".to_string(),
+            reason: None,
+        });
+        let member = crate::configuration::BundleMember {
+            id: "alpha".to_string(),
+            name: None,
+            working_directory: None,
+            target: crate::configuration::TargetConfiguration::Ui,
+            coder_session_id: None,
+            policy_id: None,
+            environment: Vec::new(),
+            adapter: None,
+        };
+        transport
+            .startup(StartupContext {
+                namespace: "ns".to_string(),
+                runtime_directory: PathBuf::from("/tmp"),
+                target_member: member,
+                choose: chooser,
+            })
+            .expect("startup");
+        assert!(
+            !transport.generation_ceased(),
+            "live executor has not ceased"
+        );
+        transport.fence_generation();
+        assert!(channel.fenced(), "fence marked through the channel");
+        transport.terminate_generation();
+        // Executor observes the stop flag and exits; the fake
+        // child exit latches only when the test sets it.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !transport
+            .executor
+            .as_ref()
+            .is_none_or(thread::JoinHandle::is_finished)
+        {
+            assert!(
+                Instant::now() < deadline,
+                "executor never exited after fence"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            !transport.generation_ceased(),
+            "executor done but child not exited: not ceased"
+        );
+        channel.ceased.store(true, Ordering::SeqCst);
+        assert!(
+            transport.generation_ceased(),
+            "executor done + child exited: ceased"
+        );
     }
 
     struct NeverConsumer;

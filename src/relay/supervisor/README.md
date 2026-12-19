@@ -42,12 +42,12 @@ When a member's profile carries a registration, the delivery
 worker hosts a supervised generation for its targets: launch
 and bind at worker generation build, fence-gated retire/admit
 across replacements on one supervisor instance (one resume
-store), retire at worker stop. Launch/bind failures surface
-through the worker's construction-failure path as typed
-errors. Delivery traffic itself still rides the in-process
-transports until the supervisor-pipe traffic follow-on lands;
-activation (exactly one payload/delivery owner per target) is
-gated with it.
+store), retire at worker stop. Since activation, delivery
+traffic rides the supervisor pipe through the wire transport
+exclusively — generation build constructs no in-process
+transport for a supervised target (exactly one payload owner),
+and launch/bind failures surface through the worker's
+construction-failure path as typed errors.
 
 The adapter binaries are separate lane deliverables:
 `agentmux-adapter-pty` / `agentmux-adapter-tmux` (Pty lane,

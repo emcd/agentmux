@@ -18,9 +18,9 @@
 
 ## 4. End-to-end activation evidence (closes prior tasks)
 
-- [ ] 4.1 Live worker-path e2e (supervised-delivery task 5.1): tmux and pty adapters through the public send path — one adapter-parented execution per send, look served over the wire, fence-gated replacement, negative-verdict fail-stop inscription. ACP path rides its lane binary when it lands.
-- [ ] 4.2 Sweep-flag composition pin re-verified on the production path (`payload_sweep_required=true` survives dispatcher composition for both terminal kinds — may-daemonize fences downgrade, never certify).
-- [ ] 4.3 Cross-checks: refreeze §3 activation items (3.1 flip, 3.2 cross-binary conformance incl. skew/refusals already matrix-green, 3.3 merge-checklist evidence) dispositioned in this change's tasks.
+- [x] 4.1 Live worker-path e2e (supervised-delivery task 5.1): tmux and pty adapters through the public send path — one adapter-parented execution per send, look served over the wire, fence-gated replacement, negative-verdict fail-stop inscription. ACP path rides its lane binary when it lands.
+- [x] 4.2 Sweep-flag composition pin re-verified on the production path (`payload_sweep_required=true` survives dispatcher composition for both terminal kinds — may-daemonize fences downgrade, never certify; proven by dispatcher composition tests plus the activation pin's negative-verdict retire).
+- [x] 4.3 Cross-checks: refreeze §3 activation items (3.1 flip, 3.2 cross-binary conformance incl. skew/refusals already matrix-green, 3.3 merge-checklist evidence) dispositioned in this change's tasks.
 
 ## 5. Validation + routing
 

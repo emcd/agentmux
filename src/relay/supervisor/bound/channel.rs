@@ -76,6 +76,10 @@ impl AdapterChannel for BoundChannel {
         self.0.generation_ceased()
     }
 
+    fn generation_exited(&self) -> bool {
+        self.0.has_exited() == Some(true) && self.0.traffic.disconnected()
+    }
+
     fn fenced(&self) -> bool {
         self.0.fence_handle().is_fenced()
     }

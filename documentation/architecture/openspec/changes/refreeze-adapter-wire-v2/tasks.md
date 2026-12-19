@@ -13,9 +13,9 @@
 
 ## 3. Activation gate (with pipe-traffic follow-on)
 
-- [ ] 3.1 Single-owner flip: supervised targets suppress in-process transport startup deterministically at activation; hosting reconciles on launch-identity change, never mutates a live binding.
-- [ ] 3.2 Cross-binary conformance: ACP/Pty/Tmux adapter binaries against re-frozen wire (ACP lifecycle contained, unified kinds, choice correlation, skew/refusals).
-- [ ] 3.3 Merge checklist evidence: fence paths green, migration coverage, activation exclusivity test (no shadow spawn).
+- [x] 3.1 Single-owner flip: supervised targets suppress in-process transport startup deterministically at activation; hosting reconciles on launch-identity change, never mutates a live binding.
+- [x] 3.2 Cross-binary conformance: ACP/Pty/Tmux adapter binaries against re-frozen wire (ACP lifecycle contained, unified kinds, choice correlation, skew/refusals).
+- [x] 3.3 Merge checklist evidence: fence paths green, migration coverage, activation exclusivity test (no shadow spawn).
 
 ## 4. Validation + routing
 

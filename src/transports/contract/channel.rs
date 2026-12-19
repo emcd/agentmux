@@ -139,8 +139,19 @@ pub trait AdapterChannel: Send + Sync {
     /// Forced termination of the generation's effect set.
     fn terminate_generation(&self);
 
-    /// Whether the generation's cessation has been observed.
+    /// Whether the generation's cessation has been observed
+    /// (the full custody predicate, group-empty included).
     fn generation_ceased(&self) -> bool;
+
+    /// Whether the child has exited and its pipe reached EOF —
+    /// the transport-fence observation. Deliberately weaker
+    /// than [`AdapterChannel::generation_ceased`]: the retained
+    /// zombie keeps the process group non-empty on the trait
+    /// route, so group-empty proof belongs to the owner's
+    /// retire/teardown (which reaps), while this answers only
+    /// "can no longer write". Replacement admission still gates
+    /// on the owner's retire verdict, never on this alone.
+    fn generation_exited(&self) -> bool;
 
     /// Whether this generation has been marked fenced.
     fn fenced(&self) -> bool;

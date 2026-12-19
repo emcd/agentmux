@@ -82,6 +82,14 @@ pub(in crate::relay) struct AsyncWorkerEntry {
     /// `install_acp_worker_output_view`; see `get_output_view` for
     /// the per-transport provenance rule.
     pub pty_output_view: Option<Arc<dyn OutputView>>,
+    /// The wire (supervised adapter) worker's published look
+    /// handle, installed at generation build like the ACP/pty
+    /// views above. Present only for members whose profile
+    /// carries an adapter registration; `get_output_view`
+    /// prefers it over the config-constructed tmux view for
+    /// those members (their panes live on the adapter's private
+    /// socket, never the relay's).
+    pub wire_output_view: Option<Arc<dyn OutputView>>,
     /// Set once the worker begins its shutdown drain so new sends bounce rather
     /// than landing in a receiver that will no longer be polled. The entry stays
     /// registered (so the shutdown-barrier count still reflects a worker that is
@@ -332,6 +340,7 @@ pub(in crate::relay::delivery) fn register_worker(
                 last_failure: None,
                 acp_output_view: None,
                 pty_output_view: None,
+                wire_output_view: None,
                 closing: false,
                 stopping: false,
                 fail_stopped: false,
@@ -375,6 +384,7 @@ pub(in crate::relay::delivery) fn register_worker_if_absent(
             last_failure: None,
             acp_output_view: None,
             pty_output_view: None,
+            wire_output_view: None,
             closing: false,
             stopping: false,
             fail_stopped: false,
@@ -416,6 +426,7 @@ pub(in crate::relay::delivery) fn register_worker_with_readiness(
                 last_failure: None,
                 acp_output_view: None,
                 pty_output_view: None,
+                wire_output_view: None,
                 closing: false,
                 stopping: false,
                 fail_stopped: false,
@@ -762,6 +773,46 @@ pub(in crate::relay) fn get_pty_worker_output_view(
         .and_then(|entry| entry.pty_output_view.clone())
 }
 
+/// Installs the wire worker's published look handle at
+/// generation build. Owner-checked like the pty install: a
+/// stale publisher never writes into a successor's slot. Call
+/// only after the wire transport successfully starts, so a look
+/// issued before activation keeps the established
+/// stale/unavailable answer.
+pub(in crate::relay) fn install_wire_worker_output_view(
+    registry: &AsyncDeliveryRegistry,
+    owner: WorkerOwner,
+    namespace: &str,
+    runtime_directory: &Path,
+    target_session: &str,
+    output_view: Option<Arc<dyn OutputView>>,
+) {
+    let key = build_worker_key(namespace, runtime_directory, target_session);
+    if let Ok(mut workers) = registry.workers.lock()
+        && let Some(entry) = workers.get_mut(&key)
+        && entry.owner == owner
+    {
+        entry.wire_output_view = output_view;
+    }
+}
+
+/// The wire worker's published look handle, if its transport has
+/// built and published one.
+pub(in crate::relay) fn get_wire_worker_output_view(
+    registry: &AsyncDeliveryRegistry,
+    namespace: &str,
+    runtime_directory: &Path,
+    target_session: &str,
+) -> Option<Arc<dyn OutputView>> {
+    let key = build_worker_key(namespace, runtime_directory, target_session);
+    registry
+        .workers
+        .lock()
+        .ok()?
+        .get(&key)
+        .and_then(|entry| entry.wire_output_view.clone())
+}
+
 /// Resolves the polymorphic [`OutputView`] handle for a look target, hiding the
 /// per-transport handle provenance from the relay look handler.
 ///
@@ -778,6 +829,18 @@ pub(in crate::relay) fn get_output_view(
     runtime_directory: &Path,
     member: &BundleMember,
 ) -> Option<Arc<dyn OutputView>> {
+    // Supervised (wire) members read through their published
+    // wire view first: their panes live on the adapter's
+    // private socket, so the config-constructed tmux view below
+    // would read the relay's (empty) tmux server instead.
+    if member.adapter.is_some() {
+        return get_wire_worker_output_view(
+            registry,
+            namespace,
+            runtime_directory,
+            member.id.as_str(),
+        );
+    }
     match &member.target {
         TargetConfiguration::Acp(_) => get_acp_worker_output_view(
             registry,

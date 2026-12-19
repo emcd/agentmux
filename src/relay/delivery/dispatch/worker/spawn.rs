@@ -423,6 +423,31 @@ pub(super) async fn build_generation(
                 pending_max,
             ),
         });
+        if started.is_ok() {
+            // Record registry readiness: bring-up polls it (the
+            // in-process pty path mirrors readiness transitions
+            // from its prompt probe; the wire startup already
+            // proved the adapter bound and reachable).
+            crate::relay::delivery::async_worker::set_worker_readiness(
+                delivery.async_registry(),
+                &key.namespace,
+                &source_runtime_directory(source, key),
+                &member_id,
+                crate::relay::WorkerReadinessState::Available,
+            );
+            // Publish the wire look handle for this generation:
+            // the look path prefers it over the config-built
+            // tmux view for supervised members (their panes live
+            // on the adapter's private socket).
+            crate::relay::delivery::async_worker::install_wire_worker_output_view(
+                delivery.async_registry(),
+                owner,
+                &key.namespace,
+                &source_runtime_directory(source, key),
+                &member_id,
+                transport.give_output(),
+            );
+        }
         if let Err(error) = started {
             // Post-bind build failure: retire the bound
             // generation under fence proof before surfacing —
