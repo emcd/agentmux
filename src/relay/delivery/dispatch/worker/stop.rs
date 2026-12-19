@@ -26,7 +26,10 @@ use super::super::super::fence::{
     FenceInProgress, FenceOutcome, FenceResolution, FenceVerdict,
 };
 use super::super::super::guard::GuardTrigger;
-use super::spawn::{ASYNC_WORKER_POLL_INTERVAL_MS, SHUTDOWN_FENCE_RESERVE_MS};
+use super::spawn::{
+    ASYNC_WORKER_POLL_INTERVAL_MS, SHUTDOWN_FENCE_RESERVE_MS, SupervisedHost,
+    retire_supervised,
+};
 
 const DROPPED_ON_SHUTDOWN_REASON: &str =
     "relay shutdown requested before delivery";
@@ -294,6 +297,7 @@ pub(super) async fn stop_drain(
     key: &AsyncWorkerKey,
     binding: &ConsumerBinding,
     transport: &mut TransportImpl,
+    supervised: &mut Option<SupervisedHost>,
     receiver: &mut UnboundedReceiver<AsyncDeliveryTask>,
     pending: &std::sync::atomic::AtomicUsize,
     fence_observation: Duration,
@@ -341,6 +345,62 @@ pub(super) async fn stop_drain(
     emit_fence_verdict(key, cause.fence_trigger(), outcome);
     if outcome.verdict == FenceVerdict::Positive {
         transport.shutdown();
+        // The supervised generation retires under the same
+        // positive verdict: its own fence (with payload sweep
+        // where required) runs bounded by the host's grace. A
+        // negative result is honored, not ignored: the slot
+        // stays failed/stopped inside the discarded supervisor
+        // (never admitted) and the unswept set is inscribed for
+        // operator recovery, exactly as at replacement. Proven
+        // cessation releases the ownership claim.
+        let supervised_retired = retire_supervised(supervised);
+        if supervised_retired {
+            delivery.clear_supervised_ownership(key);
+        }
+        if !supervised_retired {
+            // Capture the unswept set BEFORE custody moves.
+            let unswept_payloads = supervised
+                .as_ref()
+                .map_or_else(Vec::new, |host| host.unswept_payload_pids());
+            // Retain recovery custody across the worker exit:
+            // the next election for this target must re-enter
+            // through the same supervisor (see run.rs).
+            if let Some(host) = supervised.take() {
+                delivery.retain_supervised_host(key.clone(), host);
+            }
+            emit_inscription(
+                "relay.supervisor.fence.verdict",
+                &json!({
+                    "namespace": key.namespace,
+                    "target_session": key.target_session,
+                    "verdict": "negative",
+                    "unswept_payloads": unswept_payloads,
+                }),
+            );
+        }
+    } else if supervised.is_some() {
+        // Outer fence Negative: the transport did not cease, so
+        // the supervised generation may still live. Custody
+        // survives the worker exit exactly as in the branch
+        // above — retain + inscribe instead of dropping the
+        // host into the void at unregister. The next election
+        // re-enters through the same supervisor and attempts
+        // recovery retire there.
+        let unswept_payloads = supervised
+            .as_ref()
+            .map_or_else(Vec::new, |host| host.unswept_payload_pids());
+        if let Some(host) = supervised.take() {
+            delivery.retain_supervised_host(key.clone(), host);
+        }
+        emit_inscription(
+            "relay.supervisor.fence.verdict",
+            &json!({
+                "namespace": key.namespace,
+                "target_session": key.target_session,
+                "verdict": "negative",
+                "unswept_payloads": unswept_payloads,
+            }),
+        );
     }
     // The verdict is the resolution cut. Whatever the executor left in the
     // mailbox is resolved here, by the route each entry's declaration state calls

@@ -438,7 +438,7 @@ fn foreign_handle_retire_is_rejected_without_effect() {
     };
     assert_eq!(ours.generation(), 1);
     assert_eq!(foreign.generation(), 1);
-    match local.retire(&mut foreign, Duration::from_secs(5)) {
+    match local.retire(&foreign, Duration::from_secs(5)) {
         Err(BindRefusal::Refused(failure)) => {
             assert_eq!(failure.code, "relay.binding");
         },
@@ -471,15 +471,15 @@ fn foreign_handle_teardown_is_rejected_without_effect() {
     let (_dir, script) = noop_fixture();
     let local = supervisor_for("alpha", &script);
     let remote = supervisor_for("alpha", &script);
-    let mut ours = match local.launch_and_bind() {
+    let ours = match local.launch_and_bind() {
         Ok(bound) => bound,
         Err(other) => panic!("local bind must succeed: {other:?}"),
     };
-    let mut foreign = match remote.launch_and_bind() {
+    let foreign = match remote.launch_and_bind() {
         Ok(bound) => bound,
         Err(other) => panic!("remote bind must succeed: {other:?}"),
     };
-    assert!(!local.teardown_bound(&mut foreign));
+    assert!(!local.teardown_bound(&foreign));
     assert!(
         foreign.has_exited() == Some(false),
         "rejected teardown must not signal a foreign child",
@@ -490,7 +490,7 @@ fn foreign_handle_teardown_is_rejected_without_effect() {
         },
         other => panic!("local slot must stay live, got {other:?}"),
     }
-    assert!(local.teardown_bound(&mut ours));
+    assert!(local.teardown_bound(&ours));
 }
 
 /// Spawn refusal acquires nothing: the slot returns to Idle and

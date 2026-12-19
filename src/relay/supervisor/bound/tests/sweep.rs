@@ -72,7 +72,7 @@ fn sweep_kills_escaped_grandchild_without_certifying() {
         },
     };
     let owner = InstanceId::fresh();
-    let mut bound =
+    let bound =
         BoundAdapter::assemble(1, "alpha".to_string(), process, &owner);
     let daemon_pid = wait_pid_file(&dir.path().join("daemon.pid"));
     let intermediate_pid = wait_pid_file(&dir.path().join("intermediate.pid"));
@@ -144,7 +144,7 @@ fn sweep_enumeration_failure_downgrades_without_certifying() {
     };
     process.set_force_payload_enumeration_failure(true);
     let owner = InstanceId::fresh();
-    let mut bound =
+    let bound =
         BoundAdapter::assemble(1, "alpha".to_string(), process, &owner);
     let daemon_pid = wait_pid_file(&dir.path().join("daemon.pid"));
     assert!(
@@ -238,7 +238,7 @@ fn sweep_chain_lost_before_capture_downgrades() {
         },
     };
     let owner = InstanceId::fresh();
-    let mut bound =
+    let bound =
         BoundAdapter::assemble(1, "alpha".to_string(), process, &owner);
     let daemon_pid = wait_pid_file(&dir.path().join("daemon.pid"));
     // The leader exits at once; by teardown time the candidate
@@ -357,7 +357,7 @@ fn sweep_never_certifies_post_bind_intermediate_payload() {
     // lands before assemble captures the initial candidate set).
     let intermediate_pid = wait_pid_file(&dir.path().join("intermediate.pid"));
     let owner = InstanceId::fresh();
-    let mut bound =
+    let bound =
         BoundAdapter::assemble(1, "alpha".to_string(), process, &owner);
     #[cfg(target_os = "linux")]
     {

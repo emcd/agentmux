@@ -27,7 +27,7 @@
 
 mod intake;
 mod run;
-mod spawn;
+pub(super) mod spawn;
 mod stop;
 
 #[cfg(feature = "pty")]

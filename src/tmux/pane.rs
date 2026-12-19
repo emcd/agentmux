@@ -530,10 +530,38 @@ pub(crate) fn run_tmux_command(
     Err(stderr)
 }
 
+/// A tmux client invocation failure, staged by where it broke:
+/// `SpawnFailed` = the program never started (proven pre-spawn);
+/// `PostSpawnFailed` = the client spawned but reap/drain failed
+/// (the command may have reached the server — never proof of
+/// no-effect).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum CaptureFailure {
+    SpawnFailed(String),
+    PostSpawnFailed(String),
+}
+
+impl CaptureFailure {
+    pub(crate) fn into_string(self) -> String {
+        match self {
+            CaptureFailure::SpawnFailed(reason)
+            | CaptureFailure::PostSpawnFailed(reason) => reason,
+        }
+    }
+}
+
 pub(crate) fn run_tmux_command_capture(
     tmux_socket: &Path,
     command_arguments: &[impl AsRef<OsStr>],
 ) -> Result<std::process::Output, String> {
+    run_tmux_command_capture_staged(tmux_socket, command_arguments)
+        .map_err(CaptureFailure::into_string)
+}
+
+pub(crate) fn run_tmux_command_capture_staged(
+    tmux_socket: &Path,
+    command_arguments: &[impl AsRef<OsStr>],
+) -> Result<std::process::Output, CaptureFailure> {
     let mut command = tmux_command(tmux_socket);
     command
         .args(command_arguments)
@@ -557,15 +585,19 @@ pub(crate) fn run_tmux_command_capture(
             Some(_) => "missing",
             None => "no working directory",
         };
-        format!(
+        CaptureFailure::SpawnFailed(format!(
             "failed to launch {} from {}: {} (working_directory {} at failure time)",
             program, working_directory, source, working_dir_status
-        )
+        ))
     })?;
     let (owned, stdout, stderr) = PublishedInvocation::record(child);
     let drained = drain_invocation_pipes(stdout, stderr);
-    let status = owned.reap().map_err(|source| source.to_string())?;
-    let (stdout, stderr) = drained.map_err(|source| source.to_string())?;
+    let status = owned.reap().map_err(|source| {
+        CaptureFailure::PostSpawnFailed(source.to_string())
+    })?;
+    let (stdout, stderr) = drained.map_err(|source| {
+        CaptureFailure::PostSpawnFailed(source.to_string())
+    })?;
     Ok(Output {
         status,
         stdout,

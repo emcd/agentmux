@@ -334,7 +334,7 @@ impl Supervisor {
     /// admit consumes.
     pub fn retire(
         &self,
-        bound: &mut BoundAdapter,
+        bound: &BoundAdapter,
         grace: Duration,
     ) -> Result<RetiredAdapter, BindRefusal> {
         if bound.owner() != &self.instance {
@@ -412,7 +412,7 @@ impl Supervisor {
     /// teardown, Idle only on observed cessation, FailedStop
     /// otherwise. A negative or uncertain teardown never reopens
     /// ordinary launch.
-    pub fn teardown_bound(&self, bound: &mut BoundAdapter) -> bool {
+    pub fn teardown_bound(&self, bound: &BoundAdapter) -> bool {
         if bound.owner() != &self.instance {
             return false;
         }
@@ -910,7 +910,7 @@ mod tests {
                 panic!("sleep spawns: {}", failure.reason)
             },
         };
-        let mut bound = BoundAdapter::assemble(
+        let bound = BoundAdapter::assemble(
             1,
             "alpha".to_string(),
             child,
@@ -926,7 +926,7 @@ mod tests {
             );
         }
         let proof = supervisor
-            .retire(&mut bound, Duration::from_secs(10))
+            .retire(&bound, Duration::from_secs(10))
             .expect("retire recovers the failed stop");
         assert!(matches!(proof.verdict(), FenceVerdict::Positive));
         assert_eq!(proof.generation(), 1);

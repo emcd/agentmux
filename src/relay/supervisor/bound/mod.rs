@@ -17,7 +17,7 @@ use super::process::SupervisedProcess;
 use super::process::payload::PayloadSweepOutcome;
 use crate::transports::GenerationFence as _;
 
-mod channel;
+pub(crate) mod channel;
 pub(crate) mod traffic;
 
 /// A bound adapter generation: the child, its open pipes, and its
@@ -436,7 +436,7 @@ impl BoundAdapter {
     /// that need a moment to die from the just-delivered signal.
     /// Certification still requires the full predicate on every
     /// poll; the bound expiry alone returns false.
-    pub fn teardown(&mut self, bound: Duration) -> bool {
+    pub fn teardown(&self, bound: Duration) -> bool {
         let start = Instant::now();
         {
             let mut guard = self.inner.lock().expect("adapter poisoned");

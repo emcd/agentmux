@@ -12,3 +12,5 @@ pub(in crate::relay) use self::orchestration::{
     wait_for_async_delivery_shutdown,
 };
 pub(in crate::relay) use self::payload::prompt_batch_settings;
+
+pub(crate) use worker::spawn::supervised::SupervisedHost;

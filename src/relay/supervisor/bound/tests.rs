@@ -669,7 +669,7 @@ fn certified_handle_short_circuits_signals_and_records() {
         },
     };
     let owner = InstanceId::fresh();
-    let mut bound =
+    let bound =
         BoundAdapter::assemble(1, "alpha".to_string(), process, &owner);
     assert!(
         bound.teardown(std::time::Duration::from_secs(10)),
@@ -720,7 +720,7 @@ fn externally_reaped_teardown_issues_no_signal_and_stays_failed() {
         "external reap takes the child"
     );
     let owner = InstanceId::fresh();
-    let mut bound =
+    let bound =
         BoundAdapter::assemble(1, "alpha".to_string(), process, &owner);
     assert!(
         !bound.teardown(std::time::Duration::from_secs(2)),
@@ -761,7 +761,7 @@ fn trait_route_parks_without_owner_reap() {
         },
     };
     let owner = InstanceId::fresh();
-    let mut bound =
+    let bound =
         BoundAdapter::assemble(1, "alpha".to_string(), process, &owner);
     // Exit fast; pipes drain on their own.
     let mut exited = false;

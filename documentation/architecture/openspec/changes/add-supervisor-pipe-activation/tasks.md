@@ -12,9 +12,9 @@
 
 ## 3. Activation flip + host error paths
 
-- [ ] 3.1 Worker flip: exclusive supervised branch in `build_generation` (host + wire transport; no in-process build for launch-record members; adapter-less paths untouched). Remove `#[cfg(test)]` staging from `SupervisedHost` machinery; reinstate retire/admit threading from the staged host.
-- [ ] 3.2 Host error paths: uncertain-cleanup handle retention for recovery retire; post-bind transport-build failure retires the generation before returning the typed error; shutdown honors negative retirement (fail-stop + unswept inscription).
-- [ ] 3.3 Inversion of the pre-activation pin: activated supervised member builds wire transport only (in-process builder absent), adapter parentage proven by counting executable.
+- [x] 3.1 Worker flip: exclusive supervised branch in `build_generation` (host + wire transport; no in-process build for launch-record members; adapter-less paths untouched). Remove `#[cfg(test)]` staging from `SupervisedHost` machinery; reinstate retire/admit threading from the staged host.
+- [x] 3.2 Host error paths: uncertain-cleanup handle retention for recovery retire; post-bind transport-build failure retires the generation before returning the typed error; shutdown honors negative retirement (fail-stop + unswept inscription).
+- [x] 3.3 Inversion of the pre-activation pin: activated supervised member builds wire transport only (in-process builder absent), adapter parentage proven by counting executable.
 
 ## 4. End-to-end activation evidence (closes prior tasks)
 

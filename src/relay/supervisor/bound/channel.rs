@@ -23,7 +23,13 @@ use super::traffic::{
     SubmitMember, SubmitOutcome, TrafficFailure,
 };
 
-impl AdapterChannel for BoundAdapter {
+/// Shared channel handle over one bound generation. The host
+/// owns the `Arc<BoundAdapter>` for lifecycle (retire/admit);
+/// the wire transport holds this wrapper for traffic. Both
+/// reach the same interior-locked generation.
+pub(crate) struct BoundChannel(pub(crate) Arc<BoundAdapter>);
+
+impl AdapterChannel for BoundChannel {
     fn submit(
         &self,
         members: &[ChannelSubmitMember],
@@ -38,9 +44,10 @@ impl AdapterChannel for BoundAdapter {
                 payload: member.payload.clone(),
             })
             .collect();
-        self.submit(&mapped, correlation_id, deadline)
+        self.0
+            .submit(&mapped, correlation_id, deadline)
             .map(map_submit_outcome)
-            .map_err(|failure| failure.transport_error(&self.target))
+            .map_err(|failure| failure.transport_error(&self.0.target))
     }
 
     fn look(
@@ -51,80 +58,82 @@ impl AdapterChannel for BoundAdapter {
         prime_timeout_ms: u64,
         deadline: Instant,
     ) -> Result<ChannelLookSnapshot, TransportError> {
-        self.look(correlation_id, lines, offset, prime_timeout_ms, deadline)
+        self.0
+            .look(correlation_id, lines, offset, prime_timeout_ms, deadline)
             .map(map_look_snapshot)
-            .map_err(|failure| failure.transport_error(&self.target))
+            .map_err(|failure| failure.transport_error(&self.0.target))
     }
 
     fn fence_generation(&self) {
-        self.fence_generation();
+        self.0.fence_generation();
     }
 
     fn terminate_generation(&self) {
-        self.terminate();
+        self.0.terminate();
     }
 
     fn generation_ceased(&self) -> bool {
-        self.generation_ceased()
+        self.0.generation_ceased()
     }
 
     fn fenced(&self) -> bool {
-        self.fence_handle().is_fenced()
+        self.0.fence_handle().is_fenced()
     }
 
     fn reachable(&self) -> bool {
-        self.traffic.started()
-            && !self.traffic.disconnected()
-            && self.has_exited() != Some(true)
+        self.0.traffic.started()
+            && !self.0.traffic.disconnected()
+            && self.0.has_exited() != Some(true)
     }
 
     fn content_types(&self) -> Vec<String> {
-        self.traffic.declared_content_types()
+        self.0.traffic.declared_content_types()
     }
 
     fn look_window(&self) -> Duration {
-        self.traffic.max_ack_window()
+        self.0.traffic.max_ack_window()
     }
 
     fn set_choice_handler(&self, handler: ChannelChoiceHandler) {
-        self.set_choice_handler(Arc::new(move |request: ChoiceRequest| {
-            let outcome = handler(ChannelChoiceRequest {
-                correlation_id: request.correlation_id.clone(),
-                message_id: request.message_id.clone(),
-                target_session: request.target_session.clone(),
-                decider_sessions: request.decider_sessions.clone(),
-                title: request.title.clone(),
-                species: request.species.clone(),
-                details: request.details.clone(),
-                options: request
-                    .options
-                    .iter()
-                    .map(|option| ChannelChoiceOption {
-                        option_id: option.option_id.clone(),
-                        name: option.name.clone(),
-                        species: option.species.clone(),
-                    })
-                    .collect(),
-            });
-            match outcome {
-                ChannelChoiceOutcome::Chosen {
-                    option_id,
-                    decided_by,
-                } => ChoiceOutcome::Chosen {
-                    option_id,
-                    decided_by,
-                },
-                ChannelChoiceOutcome::Cancelled {
-                    decided_by,
-                    reason_code,
-                    reason,
-                } => ChoiceOutcome::Cancelled {
-                    decided_by,
-                    reason_code,
-                    reason,
-                },
-            }
-        }));
+        self.0
+            .set_choice_handler(Arc::new(move |request: ChoiceRequest| {
+                let outcome = handler(ChannelChoiceRequest {
+                    correlation_id: request.correlation_id.clone(),
+                    message_id: request.message_id.clone(),
+                    target_session: request.target_session.clone(),
+                    decider_sessions: request.decider_sessions.clone(),
+                    title: request.title.clone(),
+                    species: request.species.clone(),
+                    details: request.details.clone(),
+                    options: request
+                        .options
+                        .iter()
+                        .map(|option| ChannelChoiceOption {
+                            option_id: option.option_id.clone(),
+                            name: option.name.clone(),
+                            species: option.species.clone(),
+                        })
+                        .collect(),
+                });
+                match outcome {
+                    ChannelChoiceOutcome::Chosen {
+                        option_id,
+                        decided_by,
+                    } => ChoiceOutcome::Chosen {
+                        option_id,
+                        decided_by,
+                    },
+                    ChannelChoiceOutcome::Cancelled {
+                        decided_by,
+                        reason_code,
+                        reason,
+                    } => ChoiceOutcome::Cancelled {
+                        decided_by,
+                        reason_code,
+                        reason,
+                    },
+                }
+            }));
     }
 }
 

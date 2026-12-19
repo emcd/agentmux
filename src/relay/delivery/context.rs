@@ -96,6 +96,49 @@ impl InstanceShutdownGate {
 /// point can accept it. The stable embeddable embedding boundary (opaque
 /// verified context, public dispatch) arrives in a later phase; until
 /// then, treat this surface as provisional.
+/// Payload ownership mode for one target, claimed before any
+/// spawn/creation and held until proven cessation (supervised)
+/// or custody prune (legacy). Exactly one mode at a time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SupervisedOwnerMode {
+    Supervised,
+    Legacy,
+}
+
+/// Ownership entry state: an in-flight creation/spawn attempt
+/// (token-scoped, releasable on proven no-spawn) or committed
+/// custody (payload exists / host live / recovery-parked).
+/// Attempt and committed custody are distinct: a second
+/// same-mode caller can neither start a parallel creation nor
+/// roll back the outstanding attempt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::relay::delivery) enum SupervisedOwnerEntry {
+    Attempt {
+        mode: SupervisedOwnerMode,
+        token: u64,
+    },
+    Committed {
+        mode: SupervisedOwnerMode,
+    },
+}
+
+/// Outcome of a check-and-reserve ownership claim.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OwnershipClaim {
+    /// This caller acquired the attempt; it must commit on
+    /// success or release its token on proven no-spawn.
+    Attempt(u64),
+    /// Custody already committed for this mode: reuse it, do
+    /// not create/spawn a second payload.
+    Committed,
+    /// A same-mode attempt is in flight: this caller observes
+    /// it (skips; a later pass converges) and must not start,
+    /// commit, or release it.
+    AttemptOutstanding,
+    /// The other mode owns the target: refuse/skip.
+    Denied,
+}
+
 pub struct DeliveryContext {
     configuration: DeliveryConfiguration,
     ledger: AdmissionLedger,
@@ -129,6 +172,40 @@ pub struct DeliveryContext {
     #[cfg(feature = "experimental-public-send")]
     bound_configuration_layers:
         std::sync::Mutex<Option<Vec<std::path::PathBuf>>>,
+    /// Cross-worker recovery custody for supervised hosts whose
+    /// last retirement ended unproven: keyed by worker key so
+    /// the next election for the target re-enters through the
+    /// SAME supervisor instance (FailedStop latch intact)
+    /// instead of starting a fresh supervisor beside a possibly
+    /// live predecessor. Removed when a build takes the host
+    /// back or a retire finally proves cessation.
+    pub(super) supervised_recovery: std::sync::Mutex<
+        std::collections::HashMap<
+            crate::relay::delivery::async_worker::AsyncWorkerKey,
+            crate::relay::delivery::dispatch::SupervisedHost,
+        >,
+    >,
+    /// Target-level payload ownership authority: exactly one
+    /// mode per target at a time — supervised (adapter-owned)
+    /// or legacy (relay tmux custody). Reserved BEFORE any
+    /// supervised spawn and BEFORE any legacy session creation,
+    /// so the two creation paths serialize against the same
+    /// claim and can never both win. Held through live,
+    /// stopping, starting, and recovering states; cleared only
+    /// on proven cessation (supervised) or custody prune
+    /// (legacy). A mode transition while claimed is refused,
+    /// never raced.
+    pub(super) supervised_ownership: std::sync::Mutex<
+        std::collections::HashMap<
+            crate::relay::delivery::async_worker::AsyncWorkerKey,
+            SupervisedOwnerEntry,
+        >,
+    >,
+    /// Mints ownership attempt tokens. Token 0 is reserved for
+    /// committed custody (recovery retains): no attempt release
+    /// can match it, so retained custody is never freed by a
+    /// stale attempt's cleanup.
+    pub(super) claim_counter: std::sync::atomic::AtomicU64,
 }
 
 impl DeliveryContext {
@@ -148,6 +225,13 @@ impl DeliveryContext {
             wiring_pair: std::sync::Mutex::new(None),
             #[cfg(feature = "experimental-public-send")]
             bound_configuration_layers: std::sync::Mutex::new(None),
+            supervised_recovery: std::sync::Mutex::new(
+                std::collections::HashMap::new(),
+            ),
+            supervised_ownership: std::sync::Mutex::new(
+                std::collections::HashMap::new(),
+            ),
+            claim_counter: std::sync::atomic::AtomicU64::new(1),
         }
     }
 
