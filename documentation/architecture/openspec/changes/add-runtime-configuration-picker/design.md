@@ -96,15 +96,33 @@ deterministic order and names, and a conformance test that parses every
 artifact. Each artifact declares `name`, an optional `background` entry,
 and exactly one entry per `Role`.
 
-Entry grammar is closed and canonical. An entry is either a shorthand
-string — a lowercase `#rrggbb` hex triplet or a named ANSI color from a
-fixed kebab-case list (`black`, `red`, …, `light-cyan`, `gray`,
-`dark-gray`, `white`) — or a table with a required `rgb` hex primary and
-optional authored alternates: `ansi-256` (an index 0-255 or a named
-alias) and `ansi-16` (a named alias). The `background` entry uses the
-same grammar. Gap, duplicate, unknown role, unknown name, non-canonical
-value, or out-of-range alternate refuses the artifact — at test time for
-shipped artifacts (our defect), never silently at runtime.
+Entry grammar is closed and canonical and is per color channel.
+Styles in force carry independent foreground and background channels
+(the legacy `surface` is background-only; `selection` is a foreground
+on a background), so a role entry declares channels, not a single
+color. A channel entry is either a shorthand string — a lowercase
+`#rrggbb` hex triplet or a named ANSI color from a fixed kebab-case
+list (`black`, `red`, …, `light-cyan`, `gray`, `dark-gray`, `white`) —
+or a table with a required `rgb` hex primary and optional authored
+alternates: `ansi-256` (an index 0-255 or a named alias) and `ansi-16`
+(a named alias). A role entry is a shorthand string (its foreground
+channel) or a table with `fg` and/or `bg` channel entries:
+
+```toml
+[roles]
+accent = "#7dcfff"
+surface = { bg = "dark-gray" }
+selection = { fg = "#ffffff", bg = { rgb = "#0000ff", ansi-256 = 21, ansi-16 = "blue" } }
+```
+
+The scheme-level `background` is a background-channel entry only.
+Completeness is per channel: foreground-required roles (`accent`,
+`attention`, `muted`, `disabled`, `text`, `user`, `agent`, `cognition`,
+`tool`, `result`, `update`) SHALL declare `fg` and no `bg`; `surface`
+SHALL declare `bg` and no `fg`; `selection` SHALL declare both. Gap,
+duplicate, unknown role or channel, non-canonical value, or
+out-of-range alternate refuses the artifact — at test time for shipped
+artifacts (our defect), never silently at runtime.
 
 Alias extension seam (deferred, not built): the closed alias set in this
 change is exactly the ANSI slot names, and those names are slot
@@ -121,12 +139,15 @@ the grammar.
 
 ### D3. Unified entries, no scheme classes
 
-There is no scheme-level class fork. Resolution is per entry by decided
-depth, in this order: an authored alternate for that depth; else the
-primary, where a named alias emits that named color at every depth and a
-hex primary resolves through the ladder (D4). `default` and `contrast`
-are all-alias schemes declaring no root background, so their resolved
-styles remain byte-identical named-ANSI emission on every terminal. A
+There is no scheme-level class fork. Resolution is per channel entry by
+decided depth, in this order: an authored alternate for that depth; else
+the primary, where a named alias emits that named color at every depth
+and a hex primary resolves through the ladder (D4). `default` and
+`contrast` are all-alias schemes declaring no root background, so their
+resolved styles remain byte-identical named-ANSI emission on every
+terminal — including the background-only `surface` and the dual-channel
+`selection` (white on blue in `default`, black on light-blue in
+`contrast`). A
 scheme carrying any hex primary SHALL declare a root background (D5);
 authored alternates let scheme authors pin the 256/16 renditions
 curated upstream (for example Vim `cterm` values) instead of accepting
@@ -173,11 +194,27 @@ pairwise, not just coverage: body/content text against root background,
 muted and disabled text against background and surface, selection
 foreground against selection background, and accent/attention/status
 roles against background, each with a per-pairing minimum contrast ratio
-(WCAG relative-luminance formula). Every shipped scheme must pass at
-every depth in conformance tests; a scheme that cannot pass at 16 colors
-is hand-tuned or held from the slate, never special-cased in the
-renderer. Exact floor values are pinned in the implementation tasks and
-reviewed with the scheme data.
+(WCAG relative-luminance formula), computed on resolved reference
+values (hex as written; named slots at their VGA reference triplets;
+256 indices at their palette reference values) — claims are about those
+reference values, never about an arbitrary terminal's actual palette.
+Floors apply only where both sides of the pairing are
+scheme-determined: against a declared root background, the `surface`
+background, or the `selection` background. Canvas pairings against an
+inherited terminal background are not floor-evaluated, because the
+scheme cannot know that background; schemes declaring a root background
+get canvas pairings evaluated against it. Two explicit exemptions,
+scoped to the preserved legacy styles: `default` and `contrast` are
+exempt from the legibility floors (their preserved styles include
+`muted`/`disabled` foregrounds equal to the `surface` background in
+`default` — a 1:1 collision the byte-identical mandate forbids fixing),
+while completeness, canonical-grammar, and resolution validation apply
+to them in full. No other scheme is exempt, so a new scheme whose
+muted foreground equals its surface background is refused at load.
+Every non-exempt shipped scheme must pass at every depth in conformance
+tests; a scheme that cannot pass at 16 colors is hand-tuned or held from
+the slate, never special-cased in the renderer. Exact floor values are
+pinned in the implementation tasks and reviewed with the scheme data.
 
 ### D6. One Configuration picker overlay
 

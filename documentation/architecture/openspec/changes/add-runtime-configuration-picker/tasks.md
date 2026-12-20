@@ -1,7 +1,7 @@
 ## 1. Scheme registry and the `color-scheme` rename
 
 - [ ] 1.1 Rename the `ui.toml` key `theme` to `color-scheme` in the raw and typed configuration structs, the loader validation, TUI launch, pre-flight, and the starter `ui.toml` template; no alias is retained
-- [ ] 1.2 Add the `data/configuration/color-schemes/` artifacts for `default` and `contrast` converted from the current in-code values as named-alias entries with no root background, with the resolved default styles pinned byte-identical by test before any further change
+- [ ] 1.2 Add the `data/configuration/color-schemes/` artifacts for `default` and `contrast` converted from the current in-code values as named-alias entries with no root background, preserving background-only `surface` and dual-channel `selection`, with the resolved styles pinned byte-identical by test before any further change
 - [ ] 1.3 Replace the exhaustive in-code scheme match with the data-driven registry (explicit `include_str!` catalog; shorthand hex/alias entries and table entries with required `rgb` plus optional `ansi-256`/`ansi-16` alternates; complete-role validation) in the TUI theme module; configuration-side name validation reads the same registry
 - [ ] 1.4 Add the unknown-key diagnostic scenario coverage: a `ui.toml` still carrying `theme` fails loading naming `color-scheme`, and one-shot neighboring-key readers keep ignoring color-scheme *name* validation
 
@@ -9,7 +9,7 @@
 
 - [ ] 2.1 Implement the startup color-depth decision (conservative `COLORTERM`/`TERM` env resolution) stored on app state, and annotate per-scheme resolution path (authored alternate, alias, or quantized) against it
 - [ ] 2.2 Implement quantize-then-cache resolution per (scheme, depth): named-inclusive 256 scan, VGA reference table, squared-Euclidean distance, strict-less first-seen ties; pin the 12 converged vectors as exact-output tests at every depth
-- [ ] 2.3 Implement pairwise legibility floors (text/content, muted, disabled, selection, emphasis/status against background/surface/selection) evaluated on resolved tables, and pin the floor values in code with tests
+- [ ] 2.3 Implement pairwise legibility floors (text/content, muted, disabled, selection, emphasis/status against scheme-determined backgrounds) evaluated on resolved reference values, with the inherited-background non-evaluation rule and the legacy-only exemption for `default`/`contrast`; pin the floor values in code with tests, including refusal of a new scheme whose muted foreground equals its surface background
 - [ ] 2.4 Source official or Vim-shipped values (with per-scheme provenance and license recorded in each artifact header) for `solarized-dark`, `solarized-light`, `catppuccin-mocha`, `catppuccin-latte`, `tokyo-night`, `monokai`, `gruvbox-dark`, and `gruvbox-light`, including upstream-authored `ansi-256`/`ansi-16` alternates (for example Vim `cterm` values) where the source provides them; decide the Tokyo Night flavor from the official definitions; no hand-derived hex
 - [ ] 2.5 Tune or hold any slate scheme that cannot pass the legibility floors at every depth; record the outcome per scheme in its artifact header
 - [ ] 2.6 Apply scheme root backgrounds to the full frame when declared, leaving schemes without one untouched

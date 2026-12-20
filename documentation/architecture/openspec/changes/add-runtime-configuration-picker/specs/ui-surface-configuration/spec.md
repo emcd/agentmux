@@ -121,26 +121,34 @@ shadowed.
 The TUI SHALL ship a registry of built-in color schemes embedded in the
 binary as data artifacts parsed through the same validation discipline as
 operator configuration. A scheme SHALL declare a name, an optional root
-background, and exactly one color entry for every semantic role. An entry
-SHALL be either a shorthand string — a lowercase `#rrggbb` hex triplet or
-a named ANSI color from the closed kebab-case set — or a table with a
-required `rgb` hex primary and optional authored alternates: `ansi-256`
-(an index 0-255 or a named alias) and `ansi-16` (a named alias). The root
-background SHALL use the same entry grammar. Unknown roles, gaps,
-duplicates, non-canonical values, out-of-range alternates, and a missing
-root background on a scheme carrying any hex primary SHALL refuse the
-scheme.
+background, and exactly one entry per semantic role, structured by color
+channel: styles carry independent foreground and background channels, so
+a role entry is a shorthand string (its foreground channel) or a table
+with `fg` and/or `bg` channel entries. A channel entry SHALL be either a
+shorthand string — a lowercase `#rrggbb` hex triplet or a named ANSI
+color from the closed kebab-case set — or a table with a required `rgb`
+hex primary and optional authored alternates: `ansi-256` (an index
+0-255 or a named alias) and `ansi-16` (a named alias). The root
+background SHALL be a background-channel entry. Completeness is per
+channel: foreground-required roles (`accent`, `attention`, `muted`,
+`disabled`, `text`, `user`, `agent`, `cognition`, `tool`, `result`,
+`update`) SHALL declare `fg` and no `bg`; `surface` SHALL declare `bg`
+and no `fg`; `selection` SHALL declare both `fg` and `bg`. Unknown
+roles or channels, gaps, duplicates, non-canonical values,
+out-of-range alternates, and a missing root background on a scheme
+carrying any hex primary SHALL refuse the scheme.
 
-Resolution SHALL be per entry by decided depth: an authored alternate
-for that depth wins; a named-alias primary emits that named color at
-every depth; a hex primary without an alternate resolves through the
-depth ladder (truecolor identity, nearest 256-color entry with indices
-0-15 included in the scan, nearest of the 16 named colors against the
-fixed VGA reference table), using squared-Euclidean distance and
-strict-less first-seen tie retention in named, cube, then gray-ramp scan
-order; the pinned output vectors SHALL be covered by exact tests. The
-`default` and `contrast` schemes SHALL use named-alias primaries
-throughout and declare no root background, so their resolved styles
+Resolution SHALL be per channel entry by decided depth: an authored
+alternate for that depth wins; a named-alias primary emits that named
+color at every depth; a hex primary without an alternate resolves
+through the depth ladder (truecolor identity, nearest 256-color entry
+with indices 0-15 included in the scan, nearest of the 16 named colors
+against the fixed VGA reference table), using squared-Euclidean distance
+and strict-less first-seen tie retention in named, cube, then gray-ramp
+scan order; the pinned output vectors SHALL be covered by exact tests.
+The `default` and `contrast` schemes SHALL use named-alias primaries
+throughout and declare no root background, so their resolved styles —
+including background-only `surface` and dual-channel `selection` —
 remain byte-identical to the pre-registry named-color literals at every
 depth.
 
@@ -149,10 +157,21 @@ text against the root background, muted and disabled text against the
 root background and surface, selection foreground against selection
 background, and emphasis and status roles against the root background
 SHALL each meet their configured minimum contrast ratio, evaluated on
-the resolved table. Every shipped scheme SHALL pass at every depth.
-Resolution SHALL be computed once per (scheme, depth) and cached; no
-render path SHALL re-derive or quantize per span, and no legibility
-failure SHALL be compensated at render time in place of validation.
+the resolved table at reference values (hex as written; named slots at
+their VGA reference triplets; 256 indices at their palette reference
+values). Floors SHALL apply only where both sides of a pairing are
+scheme-determined (declared root background, `surface` background, or
+`selection` background); pairings against an inherited terminal
+background SHALL NOT be floor-evaluated. The `default` and `contrast`
+schemes SHALL be exempt from legibility floors — their preserved styles
+include `muted`/`disabled` foregrounds equal to the `surface`
+background in `default`, a collision the byte-identical mandate
+forbids fixing — while completeness, canonical-grammar, and resolution
+validation apply to them in full. No other scheme SHALL be exempt.
+Every non-exempt shipped scheme SHALL pass at every depth. Resolution
+SHALL be computed once per (scheme, depth) and cached; no render path
+SHALL re-derive or quantize per span, and no legibility failure SHALL
+be compensated at render time in place of validation.
 
 Terminal color depth SHALL be decided once at TUI startup from the
 environment (`COLORTERM`, then `TERM`) with a conservative fallback and
@@ -166,18 +185,28 @@ stored in app state. No terminal query is required by this capability.
 
 #### Scenario: An incomplete or non-canonical scheme is refused
 
-- **WHEN** a scheme artifact omits a role, repeats one, names an unknown
-  role, or carries a non-canonical color value
+- **WHEN** a scheme artifact omits a role or a required channel, repeats
+  one, names an unknown role or channel, or carries a non-canonical
+  color value
 - **THEN** validation refuses it by name
 - **AND** no partial scheme is resolvable
 
 #### Scenario: A legibility collision is refused at load
 
 - **WHEN** a resolved scheme places a text role below its contrast floor
-  against a background it can sit on at the decided depth
+  against a scheme-determined background it can sit on at the decided
+  depth
 - **THEN** validation refuses the scheme at load, before any preview or
   render uses it
 - **AND** the refusal names the role pairing
+
+#### Scenario: A new scheme colliding muted with surface is refused
+
+- **WHEN** a non-legacy scheme resolves `muted` (or `disabled`) to the
+  same reference color as its `surface` background
+- **THEN** validation refuses it at load
+- **AND** the legacy `default` scheme's identical preserved pairing is
+  the only exempt instance
 
 #### Scenario: Reduction ties keep the first-seen entry
 
@@ -188,8 +217,11 @@ stored in app state. No terminal query is required by this capability.
 
 #### Scenario: The default scheme is unchanged by depth
 
-- **WHEN** the `default` scheme resolves at any terminal color depth
-- **THEN** every role style equals the pre-registry named-color literal
+- **WHEN** the `default` (or `contrast`) scheme resolves at any terminal
+  color depth
+- **THEN** every role style equals the pre-registry named-color literal,
+  including background-only `surface` and dual-channel `selection`
+  foreground and background
 - **AND** no root background is applied
 
 ### Requirement: Remembered UI Preferences
