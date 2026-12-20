@@ -1,0 +1,26 @@
+# Built-in color scheme: Solarized dark.
+# Provenance: Solarized palette table in altercation/vim-colors-solarized
+# (Ethan Schoonover, MIT); hex values and xterm/16-color alternates from
+# that table, with a few alternates adjusted where upstream values failed
+# legibility floors at their depth.
+
+name = "solarized-dark"
+background = { rgb = "#002b36", ansi-256 = 234, ansi-16 = "black" }
+
+[roles]
+accent = { rgb = "#268bd2", ansi-256 = 33, ansi-16 = "light-blue" }
+attention = { rgb = "#b58900", ansi-256 = 136, ansi-16 = "yellow" }
+muted = { rgb = "#839496", ansi-256 = 245, ansi-16 = "light-blue" }
+disabled = { rgb = "#657b83", ansi-256 = 241, ansi-16 = "light-yellow" }
+text = { rgb = "#839496", ansi-256 = 245, ansi-16 = "gray" }
+surface = { bg = { rgb = "#073642", ansi-256 = 235, ansi-16 = "black" } }
+selection = { fg = { rgb = "#073642", ansi-256 = 235, ansi-16 = "black" }, bg = { rgb = "#eee8d5", ansi-256 = 254, ansi-16 = "gray" } }
+ok = { rgb = "#859900", ansi-256 = 64, ansi-16 = "green" }
+warning = { rgb = "#b58900", ansi-256 = 136, ansi-16 = "yellow" }
+danger = { rgb = "#dc322f", ansi-256 = 160, ansi-16 = "light-red" }
+user = { rgb = "#859900", ansi-256 = 64, ansi-16 = "green" }
+agent = { rgb = "#2aa198", ansi-256 = 37, ansi-16 = "cyan" }
+cognition = { rgb = "#6c71c4", ansi-256 = 61, ansi-16 = "light-magenta" }
+tool = { rgb = "#d33682", ansi-256 = 168, ansi-16 = "magenta" }
+result = { rgb = "#268bd2", ansi-256 = 33, ansi-16 = "light-blue" }
+update = { rgb = "#93a1a1", ansi-256 = 245, ansi-16 = "light-cyan" }

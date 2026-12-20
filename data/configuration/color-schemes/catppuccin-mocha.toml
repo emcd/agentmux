@@ -1,0 +1,24 @@
+# Built-in color scheme: Catppuccin Mocha.
+# Provenance: Catppuccin palette v1.8.0 (catppuccin/palette, MIT), mocha
+# flavor hex values; role assignments chosen from the flavor palette.
+
+name = "catppuccin-mocha"
+background = "#1e1e2e"
+
+[roles]
+accent = "#cba6f7"
+attention = "#fab387"
+muted = "#a6adc8"
+disabled = "#7f849c"
+text = "#cdd6f4"
+surface = { bg = "#313244" }
+selection = { fg = "#1e1e2e", bg = "#cba6f7" }
+ok = "#a6e3a1"
+warning = "#f9e2af"
+danger = "#f38ba8"
+user = "#a6e3a1"
+agent = "#89dceb"
+cognition = "#b4befe"
+tool = "#f5c2e7"
+result = "#74c7ec"
+update = "#bac2de"

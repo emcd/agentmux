@@ -8,11 +8,11 @@
 ## 2. Depth, quantization, legibility, and the curated slate
 
 - [ ] 2.1 Implement the startup color-depth decision (conservative `COLORTERM`/`TERM` env resolution) stored on app state, and annotate per-scheme resolution path (authored alternate, alias, or quantized) against it
-- [ ] 2.2 Implement quantize-then-cache resolution per (scheme, depth): named-inclusive 256 scan, VGA reference table, squared-Euclidean distance, strict-less first-seen ties; pin the 12 converged vectors as exact-output tests at every depth
-- [ ] 2.3 Implement pairwise legibility floors (text/content, muted, disabled, selection, emphasis/status against scheme-determined backgrounds) evaluated on resolved reference values, with the inherited-background non-evaluation rule and the legacy-only exemption for `default`/`contrast`; pin the floor values in code with tests, including refusal of a new scheme whose muted foreground equals its surface background
-- [ ] 2.4 Source official or Vim-shipped values (with per-scheme provenance and license recorded in each artifact header) for `solarized-dark`, `solarized-light`, `catppuccin-mocha`, `catppuccin-latte`, `tokyo-night`, `monokai`, `gruvbox-dark`, and `gruvbox-light`, including upstream-authored `ansi-256`/`ansi-16` alternates (for example Vim `cterm` values) where the source provides them; decide the Tokyo Night flavor from the official definitions; no hand-derived hex
-- [ ] 2.5 Tune or hold any slate scheme that cannot pass the legibility floors at every depth; record the outcome per scheme in its artifact header
-- [ ] 2.6 Apply scheme root backgrounds to the full frame when declared, leaving schemes without one untouched
+- [x] 2.2 Implement quantize-then-cache resolution per (scheme, depth): named-inclusive 256 scan, VGA reference table, squared-Euclidean distance, strict-less first-seen ties; pin the 12 converged vectors as exact-output tests at every depth
+- [x] 2.3 Implement pairwise legibility floors (text/content, muted, disabled, selection, emphasis/status against scheme-determined backgrounds) evaluated on resolved reference values, with the inherited-background non-evaluation rule and the legacy-only exemption for `default`/`contrast`; pin the floor values in code with tests, including refusal of a new scheme whose muted foreground equals its surface background
+- [x] 2.4 Source official or Vim-shipped values (with per-scheme provenance and license recorded in each artifact header) for `solarized-dark`, `solarized-light`, `catppuccin-mocha`, `catppuccin-latte`, `tokyo-night`, `monokai`, `gruvbox-dark`, and `gruvbox-light`, including upstream-authored `ansi-256`/`ansi-16` alternates (for example Vim `cterm` values) where the source provides them; decide the Tokyo Night flavor from the official definitions; no hand-derived hex
+- [x] 2.5 Tune or hold any slate scheme that cannot pass the legibility floors at every depth; record the outcome per scheme in its artifact header
+- [x] 2.6 Apply scheme root backgrounds to the full frame when declared, leaving schemes without one untouched
 
 ## 3. Selection state, launch resolution, and remembered preferences
 

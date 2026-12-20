@@ -15,6 +15,11 @@ pub const CONTENT_CONTRAST_FLOOR: f64 = 3.0;
 /// Minimum contrast for de-emphasized text against scheme-determined
 /// backgrounds.
 pub const MUTED_CONTRAST_FLOOR: f64 = 3.0;
+/// Minimum contrast for unavailable-item text against scheme-determined
+/// backgrounds. Lower than the muted floor because inactive components
+/// are not required to meet text contrast minimums — but still far above
+/// collision (1.0), so an invisible disabled role is refused.
+pub const DISABLED_CONTRAST_FLOOR: f64 = 2.0;
 /// Minimum contrast for selection foreground against its background.
 pub const SELECTION_CONTRAST_FLOOR: f64 = 4.5;
 /// Minimum contrast for emphasis and status roles against a declared
@@ -104,14 +109,24 @@ pub fn validate_color_scheme(
             check(role, root, CONTENT_CONTRAST_FLOOR, "root background")?;
         }
         for role in MUTED_ROLES {
-            check(role, root, MUTED_CONTRAST_FLOOR, "root background")?;
+            let floor = if role == Role::Muted {
+                MUTED_CONTRAST_FLOOR
+            } else {
+                DISABLED_CONTRAST_FLOOR
+            };
+            check(role, root, floor, "root background")?;
         }
         for role in EMPHASIS_ROLES {
             check(role, root, EMPHASIS_CONTRAST_FLOOR, "root background")?;
         }
     }
     for role in MUTED_ROLES {
-        check(role, surface_bg, MUTED_CONTRAST_FLOOR, "surface background")?;
+        let floor = if role == Role::Muted {
+            MUTED_CONTRAST_FLOOR
+        } else {
+            DISABLED_CONTRAST_FLOOR
+        };
+        check(role, surface_bg, floor, "surface background")?;
     }
     check(
         Role::Selection,

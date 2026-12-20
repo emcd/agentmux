@@ -330,6 +330,14 @@ struct RawRoleTable {
     fg: Option<RawChannelEntry>,
     #[serde(default)]
     bg: Option<RawChannelEntry>,
+    /// A direct channel table (`{ rgb = ..., ansi-256 = ... }`) spelling the
+    /// foreground entry without naming the channel.
+    #[serde(default)]
+    rgb: Option<String>,
+    #[serde(default, rename = "ansi-256")]
+    ansi256: Option<RawAlternate256>,
+    #[serde(default, rename = "ansi-16")]
+    ansi16: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -349,7 +357,7 @@ struct RawChannelTableDef {
     ansi16: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(untagged)]
 enum RawAlternate256 {
     Index(u32),
@@ -462,15 +470,47 @@ pub fn parse_color_scheme(text: &str) -> Result<ColorSchemeDef, String> {
                 fg: Some(spec_from_shorthand(value)?),
                 bg: None,
             },
-            RawRoleEntry::Table(table) => RoleSpec {
-                fg: match &table.fg {
-                    Some(channel) => Some(spec_from_raw(channel)?),
-                    None => None,
-                },
-                bg: match &table.bg {
-                    Some(channel) => Some(spec_from_raw(channel)?),
-                    None => None,
-                },
+            RawRoleEntry::Table(table) => {
+                if table.rgb.is_some()
+                    || table.ansi256.is_some()
+                    || table.ansi16.is_some()
+                {
+                    // Direct channel table: the entry itself is the foreground
+                    // channel, so channel keys must not also be present.
+                    if table.fg.is_some() || table.bg.is_some() {
+                        return Err(format!(
+                            "scheme {} role {} mixes a direct rgb entry with fg/bg channels",
+                            raw.name,
+                            role.name()
+                        ));
+                    }
+                    let direct = RawChannelTableDef {
+                        rgb: table.rgb.clone().ok_or_else(|| {
+                            format!(
+                                "scheme {} role {} alternate without an rgb primary",
+                                raw.name,
+                                role.name()
+                            )
+                        })?,
+                        ansi256: table.ansi256.clone(),
+                        ansi16: table.ansi16.clone(),
+                    };
+                    RoleSpec {
+                        fg: Some(spec_from_table(&direct)?),
+                        bg: None,
+                    }
+                } else {
+                    RoleSpec {
+                        fg: match &table.fg {
+                            Some(channel) => Some(spec_from_raw(channel)?),
+                            None => None,
+                        },
+                        bg: match &table.bg {
+                            Some(channel) => Some(spec_from_raw(channel)?),
+                            None => None,
+                        },
+                    }
+                }
             },
         };
         has_hex |= spec.fg.is_some_and(ChannelSpec::has_hex_primary)
@@ -519,6 +559,38 @@ const SCHEME_TEXTS: &[&str] = &[
     include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/data/configuration/color-schemes/contrast.toml"
+    )),
+    include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/data/configuration/color-schemes/solarized-dark.toml"
+    )),
+    include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/data/configuration/color-schemes/solarized-light.toml"
+    )),
+    include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/data/configuration/color-schemes/catppuccin-latte.toml"
+    )),
+    include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/data/configuration/color-schemes/catppuccin-mocha.toml"
+    )),
+    include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/data/configuration/color-schemes/tokyo-night.toml"
+    )),
+    include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/data/configuration/color-schemes/monokai.toml"
+    )),
+    include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/data/configuration/color-schemes/gruvbox-dark.toml"
+    )),
+    include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/data/configuration/color-schemes/gruvbox-light.toml"
     )),
 ];
 
