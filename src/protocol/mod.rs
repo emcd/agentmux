@@ -37,6 +37,7 @@ pub mod look;
 pub mod mailbox;
 pub mod message;
 pub mod operations;
+pub mod replay;
 pub mod worker;
 
 pub use delivery::{

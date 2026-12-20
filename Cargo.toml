@@ -96,6 +96,10 @@ name = "agentmux-poc-acp"
 path = "src/bin/agentmux_acp.rs"
 
 [[bin]]
+name = "agentmux-adapter-acp"
+path = "src/bin/agentmux_adapter_acp.rs"
+
+[[bin]]
 name = "agentmux-adapter-tmux"
 path = "src/bin/agentmux_adapter_tmux.rs"
 

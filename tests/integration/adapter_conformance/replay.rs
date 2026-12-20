@@ -857,16 +857,17 @@ mod tests {
                     "{name}: live-shaped fixture seeds through spawn args, not a TOML script",
                 );
                 assert!(
-                    !transcript.frames.iter().any(|step| {
-                        matches!(
-                            step,
-                            Step::Expect { expect, .. }
-                            if expect
-                                .get("method")
-                                .and_then(Value::as_str)
-                                == Some("adapter.requestChoice")
-                        )
-                    }),
+                    suite.originates_choice
+                        || !transcript.frames.iter().any(|step| {
+                            matches!(
+                                step,
+                                Step::Expect { expect, .. }
+                                if expect
+                                    .get("method")
+                                    .and_then(Value::as_str)
+                                    == Some("adapter.requestChoice")
+                            )
+                        }),
                     "{name}: live-shaped fixture expects no adapter-originated choice",
                 );
                 assert!(

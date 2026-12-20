@@ -1,0 +1,155 @@
+{
+  "requirement": "Relay reads adapter output through a poll look RPC",
+  "capability": "adapter-look-poll",
+  "limit": null,
+  "description": "Live ACP look: after a submitted turn the poll returns the prompt-path user entry and the stub agent chunk as fresh live entries in the unified kind vocabulary.",
+  "spawn": {
+    "args": [
+      "--target",
+      "seat-1",
+      "--agent-command",
+      "python3 tests/fixtures/adapter/agent-stub.py",
+      "--agent-cwd",
+      ".",
+      "--agent-env",
+      "ACP_STUB_SCENARIO=complete"
+    ],
+    "env": {}
+  },
+  "bind": {
+    "expect_hello_subset": {
+      "target_session": "seat-1",
+      "protocol_major": 2,
+      "protocol_minor": 0,
+      "latency_declarations": {
+        "default": 120000
+      }
+    },
+    "hello_result": {
+      "runtime_instance": "test-instance-1",
+      "adapter_generation": 7,
+      "selected_major": 2,
+      "selected_minor": 0,
+      "negotiated_limits": {
+        "max_frame_bytes": 1048576,
+        "queue_tx_bytes": 16777216,
+        "queue_rx_bytes": 16777216,
+        "max_control_pending": 32,
+        "max_events_per_second": 100,
+        "window_seconds": 1,
+        "max_submits_in_flight": 64,
+        "max_choices_in_flight": 16,
+        "max_looks_in_flight": 8,
+        "drain_wait_ms": 250
+      },
+      "snapshot_b64": ""
+    },
+    "hello_result_raw": null
+  },
+  "frames": [
+    {
+      "send": {
+        "jsonrpc": "2.0",
+        "id": "11",
+        "method": "adapter.submit",
+        "params": {
+          "protocol_major": 2,
+          "protocol_minor": 0,
+          "runtime_instance": "test-instance-1",
+          "target_session": "seat-1",
+          "adapter_generation": 7,
+          "correlation_id": "c-1",
+          "members": [
+            {
+              "message_id": "m-c-1",
+              "target_session": "seat-1",
+              "adapter_generation": 7,
+              "content_type": "default",
+              "payload_b64": "aGVsbG8gYWdlbnQ="
+            }
+          ]
+        }
+      }
+    },
+    {
+      "expect": {
+        "jsonrpc": "2.0",
+        "id": "11",
+        "result": {
+          "outcome": "Submitted",
+          "correlation_id": "c-1"
+        }
+      }
+    },
+    {
+      "expect": {
+        "method": "adapter.persistState"
+      },
+      "capture_id_as": "pid",
+      "capture_correlation_as": "pcorr"
+    },
+    {
+      "send": {
+        "jsonrpc": "2.0",
+        "id": "$pid",
+        "result": {
+          "correlation_id": "$pcorr",
+          "persisted": true
+        }
+      }
+    },
+    {
+      "send": {
+        "jsonrpc": "2.0",
+        "id": "12",
+        "method": "relay.look",
+        "params": {
+          "protocol_major": 2,
+          "protocol_minor": 0,
+          "runtime_instance": "test-instance-1",
+          "target_session": "seat-1",
+          "adapter_generation": 7,
+          "correlation_id": "lk-1",
+          "look_handle_id": "h-1",
+          "prime_timeout_ms": 2000
+        }
+      }
+    },
+    {
+      "expect": {
+        "jsonrpc": "2.0",
+        "id": "12",
+        "result": {
+          "correlation_id": "lk-1",
+          "adapter_generation": 7,
+          "entries": [
+            {
+              "kind": "user",
+              "seq": 1,
+              "text_b64": "aGVsbG8gYWdlbnQ=",
+              "truncated": false
+            },
+            {
+              "kind": "agent",
+              "seq": 2,
+              "text_b64": "c3R1YiByZXBseQ==",
+              "truncated": false
+            }
+          ],
+          "entries_total": 2,
+          "returned_entries_count": 2,
+          "freshness": "fresh",
+          "snapshot_source": "live",
+          "stale": false,
+          "discontinuity": false
+        }
+      }
+    },
+    {
+      "close_input": true
+    },
+    {
+      "expect_eof": true
+    }
+  ]
+}

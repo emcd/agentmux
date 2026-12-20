@@ -24,6 +24,13 @@ This directory contains executable entrypoints.
     choice raising (generic profile only).
   - `--initial-command` seeds the pane; `--script` is intentionally
     absent (live, not scripted). See `src/adapter_backends/tmux.rs`.
+- `agentmux_adapter_acp.rs` (`agentmux-adapter-acp`)
+  - live ACP wire adapter: ordered ACP bootstrap inside the adapter,
+    framed-write submit with trichotomy acks, agent permissions
+    raised as wire choices, replay-buffer look.
+  - `--agent-command` names the agent child (stub-swappable in
+    tests); `--script` is intentionally absent (live, not scripted).
+    See `src/adapter_acp/`.
 - `agentmux_adapter_pty.rs` (`agentmux-adapter-pty`, requires the
   `pty` feature)
   - live pty wire adapter: one privately-owned portable-pty child,
@@ -52,12 +59,9 @@ This directory contains executable entrypoints.
   (operator CLI), `src/adapter/` (reference adapter wire engine),
   `src/adapter_backends/` (live tmux/pty effect boundaries), and
   `src/acp/` (ACP client used by the TUI driver).
-- There is no tmux adapter binary beyond `agentmux-adapter-tmux`:
-  tmux is a hosting mechanism (child process management for coder
-  sessions), not an adapter transport of its own.
-- Per-transport adapter executables beyond the reference oracle and
-  the tmux/pty live adapters are follow-on work; no other binary in
-  this directory is one.
+- Per-transport adapter executables are the reference oracle plus
+  the live tmux/pty/ACP adapters; no other binary in this directory
+  is one.
 
 ## Cross-references
 

@@ -25,74 +25,11 @@ pub use replay::REPLAY_BUFFER_MAX_ENTRIES;
 pub use transport::{AcpReachability, AcpTransport};
 pub use worker_driver::{AcpDriverServices, AcpWorkerDriver};
 
-use crate::transports::ToolCallStatus;
-use serde_json::Value;
+pub use crate::protocol::replay::{PendingToolCall, ReplayEntry, UserSource};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 
-/// Provenance marker for `ReplayEntry::User` entries. The replay buffer
-/// carries user-authored content from two distinct sources:
-///
-/// - `PromptPath` — the operator's local submission, added synchronously
-///   by `AcpStdioClient::prompt` before the agent response arrives.
-/// - `ReaderThread` — chunks parsed from `session/update` or `session/load`
-///   notifications (a `user_message_chunk` emitted by the upstream ACP
-///   server as part of the session history).
-///
-/// These two sources MUST NOT coalesce: a prompt-origin `User` tail and a
-/// reader-origin `User` arrival represent two distinct operator
-/// submissions and must remain two buffer entries. Coalescence within a
-/// source (e.g., multiple back-to-back `user_message_chunk`s from the
-/// server) is allowed and applied by `try_merge_adjacent`; coalescence
-/// across sources is not.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UserSource {
-    PromptPath,
-    ReaderThread,
-}
-
-#[derive(Debug, Clone)]
-pub enum ReplayEntry {
-    User {
-        lines: Vec<String>,
-        source: UserSource,
-    },
-    Agent {
-        lines: Vec<String>,
-    },
-    Cognition {
-        lines: Vec<String>,
-    },
-    Invocation {
-        call_id: String,
-        status: ToolCallStatus,
-        invocation: Value,
-        result: Option<Value>,
-    },
-    Update {
-        update_kind: String,
-        lines: Vec<String>,
-    },
-}
-
-/// Buffer-aware pending-tool-call record. The reader thread holds one of these
-/// per in-flight `tool_call` notification so a later `tool_call_update` can
-/// mutate the original buffer entry in place rather than appending a second
-/// Invocation entry. `buffer_position` is the index of the Pending entry in
-/// the buffer at the moment the parser pushed it; the
-/// `enforce_replay_buffer_cap_and_maintain_positions` helper keeps it valid
-/// across cap-driven drain.
-///
-/// Visibility is `pub` because the `replay` submodule's helpers carry
-/// `PendingToolCall` in their signatures. Internal production code outside
-/// `crate::acp` should not depend on the fields; treat the type as
-/// crate-private to `crate::acp` and use the `replay` submodule for any
-/// cross-crate access.
-#[derive(Debug, Clone)]
-pub struct PendingToolCall {
-    pub entry: ReplayEntry,
-    pub buffer_position: usize,
-}
+use serde_json::Value;
 
 #[derive(Debug, Clone)]
 pub struct PermissionRequest {

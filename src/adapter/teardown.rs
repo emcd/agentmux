@@ -193,6 +193,10 @@ impl<'a> Adapter<'a> {
         code
     }
     pub(crate) fn terminalize_all(&mut self, reason: &str) {
+        // Deferred-persist bookkeeping dies with the binding: no
+        // completion can be reported for a terminalized attempt.
+        self.completed_pending.clear();
+        self.acked_correlations.clear();
         self.terminalize_inner(reason, WorkerResolution::BoundedExit);
     }
 

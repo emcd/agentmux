@@ -2,6 +2,8 @@
 mod acp;
 #[path = "integration/adapter_conformance/mod.rs"]
 mod adapter_conformance;
+#[path = "integration/adapter_live_acp.rs"]
+mod adapter_live_acp;
 #[path = "integration/adapter_live_pty.rs"]
 #[cfg(feature = "pty")]
 mod adapter_live_pty;

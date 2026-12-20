@@ -2,6 +2,7 @@
 
 pub mod acp;
 pub mod adapter;
+pub mod adapter_acp;
 pub mod adapter_backends;
 pub mod commands;
 pub mod configuration;
