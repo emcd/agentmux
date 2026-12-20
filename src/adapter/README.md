@@ -85,7 +85,8 @@ frames.
 
 ## Executable boundary
 
-Three wire-adapter binaries ship, one per transport profile:
+Three wire-adapter binaries ship, one per transport profile, plus the
+live ACP adapter:
 
 - `agentmux-adapter` is the deterministic reference oracle: fixture
   scripts drive the frozen wire so conformance replays byte-identical
@@ -97,6 +98,10 @@ Three wire-adapter binaries ship, one per transport profile:
   Cargo feature): one privately-owned portable-pty child per
   instance, master-write submit with the terminator evidence rule,
   terminal-snapshot look, no choice raising (generic profile only).
+- `agentmux-adapter-acp` is the live ACP adapter: ordered ACP
+  bootstrap inside the adapter, framed-write submit, agent
+  permissions raised as wire choices, replay-buffer look. See
+  `src/adapter_acp/`.
 
 The other two binaries are not wire adapters:
 

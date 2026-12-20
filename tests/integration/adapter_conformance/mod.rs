@@ -67,6 +67,10 @@ pub(crate) struct AdapterSuite {
     pub(crate) name: &'static str,
     pub(crate) binary: &'static str,
     pub(crate) transcripts: &'static str,
+    /// Whether this adapter may originate choices (ACP only today):
+    /// the citation lint permits requestChoice expectations only in
+    /// suites declaring it.
+    pub(crate) originates_choice: bool,
 }
 
 /// The deterministic reference oracle's suite: scripted fixtures,
@@ -76,6 +80,7 @@ const REFERENCE_SUITE: AdapterSuite = AdapterSuite {
     name: "reference",
     binary: env!("CARGO_BIN_EXE_agentmux-adapter"),
     transcripts: "tests/fixtures/adapter/transcripts",
+    originates_choice: false,
 };
 
 /// The live tmux adapter's suite: real-pane fixtures seeded through
@@ -84,6 +89,16 @@ const TMUX_SUITE: AdapterSuite = AdapterSuite {
     name: "tmux",
     binary: env!("CARGO_BIN_EXE_agentmux-adapter-tmux"),
     transcripts: "tests/fixtures/adapter/transcripts-tmux",
+    originates_choice: false,
+};
+
+/// The live ACP adapter's suite: real agent-child fixtures seeded
+/// through `--agent-command` (the scripted stub agent).
+const ACP_SUITE: AdapterSuite = AdapterSuite {
+    name: "acp",
+    binary: env!("CARGO_BIN_EXE_agentmux-adapter-acp"),
+    transcripts: "tests/fixtures/adapter/transcripts-acp",
+    originates_choice: true,
 };
 
 /// The live pty adapter's suite. The binary requires the `pty`
@@ -93,6 +108,7 @@ const PTY_SUITE: AdapterSuite = AdapterSuite {
     name: "pty",
     binary: env!("CARGO_BIN_EXE_agentmux-adapter-pty"),
     transcripts: "tests/fixtures/adapter/transcripts-pty",
+    originates_choice: false,
 };
 
 /// The adapter suites the conformance gate runs right now.
@@ -103,7 +119,7 @@ const PTY_SUITE: AdapterSuite = AdapterSuite {
 /// under the matching feature.
 pub(crate) fn adapter_suites() -> Vec<AdapterSuite> {
     #[allow(unused_mut)]
-    let mut suites = vec![REFERENCE_SUITE, TMUX_SUITE];
+    let mut suites = vec![REFERENCE_SUITE, TMUX_SUITE, ACP_SUITE];
     #[cfg(feature = "pty")]
     suites.push(PTY_SUITE);
     suites

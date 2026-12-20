@@ -1,0 +1,33 @@
+{
+  "requirement": "Capabilities and versions are negotiated before interop",
+  "capability": "adapter-lifecycle-handshake",
+  "limit": null,
+  "description": "Live ACP version skew: a hello result selecting major 3 against the adapter's major-2 offer refuses the binding typed and the process terminates before any operation traffic.",
+  "spawn": {
+    "args": [
+      "--target",
+      "seat-1",
+      "--agent-command",
+      "python3 tests/fixtures/adapter/agent-stub.py",
+      "--agent-cwd",
+      ".",
+      "--agent-env",
+      "ACP_STUB_SCENARIO=complete"
+    ],
+    "env": {}
+  },
+  "bind": {
+    "expect_hello_subset": {
+      "target_session": "seat-1",
+      "protocol_major": 2,
+      "protocol_minor": 0
+    },
+    "hello_result": {},
+    "hello_result_raw": "{\"jsonrpc\": \"2.0\", \"id\": \"$hello_id\", \"result\": {\"runtime_instance\": \"test-instance-1\", \"adapter_generation\": 7, \"selected_major\": 3, \"selected_minor\": 0, \"negotiated_limits\": {\"max_frame_bytes\": 1048576, \"queue_tx_bytes\": 16777216, \"queue_rx_bytes\": 16777216, \"max_control_pending\": 32, \"max_events_per_second\": 100, \"window_seconds\": 1, \"max_submits_in_flight\": 64, \"max_choices_in_flight\": 16, \"max_looks_in_flight\": 8, \"drain_wait_ms\": 250}, \"snapshot_b64\": \"\"}}"
+  },
+  "frames": [
+    {
+      "expect_eof": true
+    }
+  ]
+}

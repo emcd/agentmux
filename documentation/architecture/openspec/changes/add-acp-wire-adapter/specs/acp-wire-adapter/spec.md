@@ -2,12 +2,12 @@
 
 ### Requirement: ACP-profile adapter binary
 
-The system SHALL provide an `agentmux-adapter-acp` binary speaking the ADAPTER SIDE of the frozen agent-adapter wire for the ACP profile: newline-delimited JSON-RPC 2.0 over stdio, `adapter.handshakeHello` declaring `adapter_profile "acp"`, `adapter.submit` execution with trichotomy acks, `adapter.requestChoice` raising, `relay.look` poll answers, `persistState` writes, and `lifecycleEvent` emission. Wire shapes follow the frozen `adapter-wire-schema` exactly; this change adds no wire method and alters no wire shape.
+The system SHALL provide an `agentmux-adapter-acp` binary speaking the ADAPTER SIDE of the re-frozen v2 agent-adapter wire: newline-delimited JSON-RPC 2.0 over stdio, `adapter.handshakeHello` with NO profile tag (a tag-carrying hello refuses typed), `adapter.submit` execution with trichotomy acks, `adapter.requestChoice` raising, `relay.look` poll answers, `persistState` writes, and `lifecycleEvent` emission. Wire shapes follow the re-frozen wire exactly; this change adds no wire method and alters no wire shape.
 
-#### Scenario: ACP hello declares the ACP profile
+#### Scenario: ACP hello binds tag-free with declared latency
 
 - **WHEN** the adapter completes version exchange
-- **THEN** the hello carries `adapter_profile "acp"` with ACP capabilities including choice-raising and `latency_declarations` sourced from ACP-profile defaults
+- **THEN** the hello carries no `adapter_profile` and declares `latency_declarations` covering the prompt turn-signal bound
 - **AND** the binding is refused with a typed negotiation failure when declarations are missing, invalid, unbounded, or above max, per the supervision contract
 
 ### Requirement: Ordered ACP bootstrap inside the adapter
@@ -35,7 +35,7 @@ Each admitted `adapter.submit` SHALL perform exactly one framed `session/prompt`
 
 ### Requirement: Agent permissions raise wire choices with dual cancel
 
-Every agent permission request SHALL raise `adapter.requestChoice` carrying the adapter generation, originator-minted correlation, `message_id`, `target_session`, `decider_sessions`, `acp_request_id`, title, species, details, and non-empty options, and SHALL block only its own turn resolver. The adapter SHALL record the outcome before answering the agent. Shutdown, respawn invalidation, or transport disconnect SHALL cancel the local resolver with `Cancelled` carrying the reason code; single-in-flight gate-drops SHALL resolve `Cancelled` with `busy_already_pending` and be inscribed with that code.
+Every agent permission request SHALL raise `adapter.requestChoice` carrying the adapter generation, originator-minted correlation, `message_id`, `target_session`, `decider_sessions`, title, species, details, and non-empty options — correlated on binding+correlation_id only, with the agent's native request id mapped locally and never appearing as a wire routing field — and SHALL block only its own turn resolver. The adapter SHALL record the outcome before answering the agent. Shutdown, respawn invalidation, or transport disconnect SHALL cancel the local resolver with `Cancelled` carrying the reason code; single-in-flight gate-drops SHALL resolve `Cancelled` with `busy_already_pending` and be inscribed with that code.
 
 #### Scenario: Permission resolves through the wire round trip
 
@@ -53,7 +53,7 @@ Each `relay.look` SHALL render from the adapter's replay buffer with full freshn
 
 ### Requirement: Per-turn persist markers with supervisor hydration
 
-The adapter SHALL emit `persistState` writes for completed-turn markers (adapter-owned resume state; never fabricated agent-effect bytes) and SHALL receive hydration inside the launch handshake. Tags carry the supervisor-issued binding; the adapter SHALL never check currency and SHALL never touch the current pointer.
+The adapter SHALL emit `persistState` writes for completed-turn markers (adapter-owned resume state; never fabricated agent-effect bytes). Resume selection in this change is the configured session id (session/load) or a fresh session; supervisor-store hydration is the named resume-state follow-on. Tags carry the supervisor-issued binding; the adapter SHALL never check currency and SHALL never touch the current pointer.
 
 #### Scenario: Completed turn persists its marker
 
