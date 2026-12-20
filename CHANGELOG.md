@@ -18,7 +18,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `agentmux-adapter` stays on as the deterministic conformance
   oracle.
 
-## [0.11.0] - 2026-12-10
+## [0.11.0] - 2026-12-20
 
 ### Added
 
@@ -31,7 +31,21 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   fixtures and a conformance suite. Per-transport adapter executables
   (`agentmux-adapter-acp`, `agentmux-adapter-pty`, and
   `agentmux-adapter-tmux`) run as supervised standalone processes over
-  the same wire.
+  the same wire. Adapters are hosted under a supervision model whose
+  fencing never certifies cessation it cannot prove (payload sweeps are
+  cleanup evidence), and delivery activates per target with exactly one
+  owner — adapter or in-process. The wire was re-frozen pre-release: one
+  closed entry-kind vocabulary and no profile tag — containment derives
+  from trusted launch policy. Operators configure adapters through
+  execution profiles (`profiles/<id>.toml`) and a trusted adapter
+  registry (`adapters.toml`).
+- **Runtime Configuration picker:** color schemes and keybinding
+  presets selectable at runtime with Apply / Apply-and-Remember /
+  Reset-to-configured, selection precedence (session over remembered
+  over configured over built-in) shown with provenance. The `theme` key
+  is renamed `color-scheme`; curated schemes use opaque RGB quantized
+  per terminal depth, and the default rendering remains byte-identical
+  to previous versions.
 - **Embeddable runtime public dispatch surface:** public relay handlers
   for `send`, `look`, `raww`, and `list` with verified principal context
   and fused multi-target semantics, over a sealed runtime-owned dispatch

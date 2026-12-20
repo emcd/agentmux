@@ -1,5 +1,14 @@
 # Agentmux
 
+[![CI](https://github.com/emcd/agentmux/actions/workflows/qa.yml/badge.svg)](https://github.com/emcd/agentmux/actions/workflows/qa.yml)
+[![crates.io](https://img.shields.io/crates/v/agentmux.svg)](https://crates.io/crates/agentmux)
+[![docs.rs](https://docs.rs/agentmux/badge.svg)](https://docs.rs/agentmux)
+[![License](https://img.shields.io/crates/l/agentmux.svg)](https://github.com/emcd/agentmux/blob/master/LICENSE.txt)
+
+📡 **Inter-agent relays with a single pane of glass** — Agentmux connects AI
+agent sessions across harnesses and gives an operator one place to manage
+them.
+
 Agentmux provides relays for inter-agent communication and a single pane of
 glass for the management of multiple agent harness sessions. It is not tied to
 one particular harness, and can support Claude Code, Codex CLI, OpenCode, and
@@ -16,26 +25,25 @@ in any way.
 
 ## Documentation
 
-- Usage guides: [documentation/usage/README.md](documentation/usage/README.md)
-  - [Configuration Guide](
-    documentation/usage/maintainer-configuration-guide.md) —
+- Usage guides: [documentation/usage/README.md](https://github.com/emcd/agentmux/blob/master/documentation/usage/README.md)
+  - [Configuration Guide](https://github.com/emcd/agentmux/blob/master/documentation/usage/maintainer-configuration-guide.md) —
     file-by-file configuration root contents, layering, starter hydration
-  - [Operations Guide](documentation/usage/operations.md) — runtime flags,
+  - [Operations Guide](https://github.com/emcd/agentmux/blob/master/documentation/usage/operations.md) — runtime flags,
     service startup, runtime artifact locations
-  - [Authorization](documentation/usage/authorization.md) — policy scopes,
+  - [Authorization](https://github.com/emcd/agentmux/blob/master/documentation/usage/authorization.md) — policy scopes,
     per-control ladder, home namespace, reachability rules
-  - [CLI Surface](documentation/usage/cli-surface.md) — full command
+  - [CLI Surface](https://github.com/emcd/agentmux/blob/master/documentation/usage/cli-surface.md) — full command
     reference and shared runtime flags
-  - [MCP Surface](documentation/usage/mcp-surface.md) — MCP tool inventory
+  - [MCP Surface](https://github.com/emcd/agentmux/blob/master/documentation/usage/mcp-surface.md) — MCP tool inventory
     and delivery behavior
-  - [Multi-Worktree Workflow](documentation/usage/multi-worktree-workflow.md)
+  - [Multi-Worktree Workflow](https://github.com/emcd/agentmux/blob/master/documentation/usage/multi-worktree-workflow.md)
     — topology and association resolution
-  - [TUI Workbench Guide](documentation/usage/tui.md) — interactive TUI
+  - [TUI Workbench Guide](https://github.com/emcd/agentmux/blob/master/documentation/usage/tui.md) — interactive TUI
     session identity, browsing, keybindings
 - Tool comparisons:
-  [documentation/comparisons.md](documentation/comparisons.md)
+  [documentation/comparisons.md](https://github.com/emcd/agentmux/blob/master/documentation/comparisons.md)
 - Developer guide:
-  [documentation/development/README.md](documentation/development/README.md)
+  [documentation/development/README.md](https://github.com/emcd/agentmux/blob/master/documentation/development/README.md)
 
 ## Requirements
 
@@ -82,10 +90,9 @@ agentmux host relay --no-watch
 Relay-wide controls have a durable home in `<config-root>/relay.toml`. The
 `watch-bundles` and `require-session-credentials` keys, the
 `[choices].pending-max` bound, and outbound peer entries are detailed in
-[documentation/usage/operations.md](documentation/usage/operations.md)
+[documentation/usage/operations.md](https://github.com/emcd/agentmux/blob/master/documentation/usage/operations.md)
 and
-[documentation/usage/maintainer-configuration-guide.md](
-  documentation/usage/maintainer-configuration-guide.md).
+[documentation/usage/maintainer-configuration-guide.md](https://github.com/emcd/agentmux/blob/master/documentation/usage/maintainer-configuration-guide.md).
 
 2. Start MCP host:
 
@@ -115,7 +122,7 @@ agentmux down myproject
 
 For login-time startup, service examples, shared runtime flags, and runtime
 artifact locations, see
-[documentation/usage/operations.md](documentation/usage/operations.md).
+[documentation/usage/operations.md](https://github.com/emcd/agentmux/blob/master/documentation/usage/operations.md).
 
 ## Architecture At A Glance
 
@@ -155,12 +162,12 @@ artifact locations, see
 - Executable boundary (binaries):
   - `agentmux` is the only wire-speaking operator binary: relay host, MCP
     host, one-shot CLI, and TUI. The relay supervises isolated
-    adapter processes over the frozen agent-adapter wire: the
-    live `agentmux-adapter-pty` / `agentmux-adapter-tmux`
-    executables have landed (ACP adapter pending its lane), and
-    profile-registered targets are served through their adapter
-    over the supervisor pipe (single-owner activation);
-    adapter-less targets keep the in-process transports.
+    adapter processes over the frozen agent-adapter wire: the live
+    `agentmux-adapter-acp`, `agentmux-adapter-pty`, and
+    `agentmux-adapter-tmux` executables, and profile-registered targets
+    are served through their adapter over the supervisor pipe
+    (single-owner activation); adapter-less targets keep the
+    in-process transports.
   - `agentmux-acp` is a standalone ACP TUI driver for exercising an ACP
     agent directly — not a wire adapter.
   - `agentmux-pty` is a `libghostty-vt` smoke POC behind the default-off
@@ -181,32 +188,9 @@ relay-owned queue (no per-coder prime/readiness/wedge timers) — see
 
 For the full command reference, MCP tool inventory, multi-worktree topology
 and association resolution, configuration root contents, and authorization
-model, see the [usage guides](documentation/usage/README.md):
-
-- [CLI Surface](documentation/usage/cli-surface.md) — `host`, `up`/`down`,
-  `list`, `look`, `raww`, `send`, `tui`, `new`, `change`, `drop`, `link`,
-  `check`, and shared runtime flags.
-- [MCP Surface](documentation/usage/mcp-surface.md) — `list` (with
-  `principals`/`namespaces`/`relays`/`decisions`), `look`, `choose`,
-  `updown`, `new`, `change`, `drop`, `link`, `raww`, `send`, and relay-owned
-  per-target admission bounds.
-- [Reciprocal Relay Setup](documentation/usage/reciprocal-relay-setup.md)
-  — worked two-relay federation: reciprocal aliases, `link peer`
-  provisioning, both `[[peers]]` entries, restart, and bidirectional
-  verification.
-- [Multi-Worktree Workflow](documentation/usage/multi-worktree-workflow.md)
-  — typical topology, the MCP four-tier association precedence for
-  `host mcp`, and the one-shot UI/user selector family used by
-  `list principals` / `send` / `tui`.
-- [Configuration Guide](
-  documentation/usage/maintainer-configuration-guide.md) —
-  file-by-file configuration root contents, layering, starter hydration,
-  and worked examples (minimal deployment, layered base + R&D variant,
-  multi-session shared-worktree).
-- [Authorization](documentation/usage/authorization.md) — policy scopes,
-  per-control ladder (`self`/`home`/`all`), home namespace concept, and
-  reachability rules including the `updown = "home"` requirement for
-  bundle lifecycle.
+model, see the
+[usage guides](https://github.com/emcd/agentmux/blob/master/documentation/usage/README.md)
+listed above.
 
 ## Known Security Limitations
 
@@ -239,8 +223,8 @@ remain:
 
 ## License
 
-[Apache 2.0](LICENSE)
+[Apache 2.0](https://github.com/emcd/agentmux/blob/master/LICENSE.txt)
 
 ## Contributing
 
-To contribute, see the [contribution guide](documentation/CONTRIBUTION.md).
+To contribute, see the [contribution guide](https://github.com/emcd/agentmux/blob/master/documentation/CONTRIBUTION.md).
