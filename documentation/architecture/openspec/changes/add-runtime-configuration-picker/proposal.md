@@ -23,7 +23,8 @@ that does not bake today's conflation into new surfaces.
   assignment. True presentation themes are reserved vocabulary in this
   change, not built.
 - Replace the in-code scheme match with an embedded, data-driven scheme
-  registry (TOML artifacts parsed by the same validation that reads
+  registry (TOML artifacts with per-channel role entries, parsed by the
+  same validation that reads
   operator configuration). Ship a curated slate sourced from official or
   Vim-shipped palette values with per-scheme provenance — never guessed
   values: `default` and `contrast` (named-alias primaries),

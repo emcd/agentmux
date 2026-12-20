@@ -1,0 +1,27 @@
+# Built-in color scheme: the long-standing look.
+#
+# Provenance: converted from the pre-registry inline literals in
+# src/tui/theme.rs in add-runtime-configuration-picker; every value is the
+# named ANSI slot emitted before schemes existed, so resolution is
+# byte-identical at every depth. No root background: the terminal's own
+# background shows through, as before.
+
+name = "default"
+
+[roles]
+accent = "cyan"
+attention = "yellow"
+muted = "dark-gray"
+disabled = "dark-gray"
+text = "white"
+surface = { bg = "dark-gray" }
+selection = { fg = "white", bg = "blue" }
+ok = "green"
+warning = "yellow"
+danger = "red"
+user = "green"
+agent = "cyan"
+cognition = "yellow"
+tool = "magenta"
+result = "blue"
+update = "white"

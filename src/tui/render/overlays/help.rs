@@ -427,7 +427,7 @@ mod tests {
     use crossterm::event::{KeyCode, KeyModifiers};
     use ratatui::{Terminal, backend::TestBackend};
 
-    use crate::tui::Theme;
+    use crate::tui::ResolvedColorScheme;
     use crate::tui::actions::default_binding;
     use crate::tui::keyboard::KeyboardEnhancement;
     use crate::tui::state::{AppState, TuiLaunchOptions};
@@ -469,7 +469,7 @@ mod tests {
                 look_lines: None,
                 available_bundles: vec!["agentmux".to_string()],
                 bindings: None,
-                theme: Theme::default(),
+                color_scheme: ResolvedColorScheme::default(),
             });
             state.set_keyboard_enhancement(enhancement);
             state.help_overlay_open = true;

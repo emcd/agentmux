@@ -7,11 +7,11 @@ use agentmux::relay::{
 use agentmux::runtime::error::RuntimeError;
 use agentmux::tui::{
     Action, BundleStatusDisplay, BundleStatusSeverity, KeyboardEnhancement,
-    RecipientReadiness, Theme, TuiLaunchOptions, autocomplete_recipient_input,
-    bundle_status_severity, format_bundle_status_line,
-    format_keyboard_enhancement_lines, format_recipient_picker_label,
-    format_startup_failure_lines, merge_tui_targets,
-    parse_tui_target_identifier, sender_bound_bundle,
+    RecipientReadiness, ResolvedColorScheme, TuiLaunchOptions,
+    autocomplete_recipient_input, bundle_status_severity,
+    format_bundle_status_line, format_keyboard_enhancement_lines,
+    format_recipient_picker_label, format_startup_failure_lines,
+    merge_tui_targets, parse_tui_target_identifier, sender_bound_bundle,
     workbench::{
         Workbench, WorkbenchField, WorkbenchMode, WorkbenchPickerColumn,
     },
@@ -520,7 +520,7 @@ fn action_workbench() -> Workbench {
         look_lines: None,
         available_bundles: vec!["agentmux".to_string()],
         bindings: None,
-        theme: Theme::default(),
+        color_scheme: ResolvedColorScheme::default(),
     })
 }
 

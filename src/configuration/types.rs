@@ -489,17 +489,17 @@ pub struct TuiConfiguration {
 ///
 /// Distinct from identity/policy (`users.toml`): `ui.toml` holds operator
 /// surface preferences. Today that is the default browsing bundle, the
-/// named built-in theme, and the key bindings; the file is designed to grow
+/// named built-in color scheme, and the key bindings; the file is designed to grow
 /// additional surface keys (default screen mode) later without mixing them
 /// into the identity file.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct UiConfiguration {
     pub default_bundle: Option<String>,
-    /// The named built-in theme, if the file selects one; validated at the
-    /// consuming edges (TUI launch, intentional pre-flight) rather than at
-    /// load, so readers of neighboring keys never fail on a theme they do
-    /// not use.
-    pub theme: Option<String>,
+    /// The named built-in color scheme, if the file selects one; validated
+    /// at the consuming edges (TUI launch, intentional pre-flight) rather
+    /// than at load, so readers of neighboring keys never fail on a scheme
+    /// they do not use.
+    pub color_scheme: Option<String>,
     /// The operator's key bindings, absent when the file declares none.
     pub bindings: Option<BindingConfiguration>,
 }

@@ -14,7 +14,7 @@ use super::overlays::{
     events::render_events_overlay, help::render_help_overlay,
     picker::render_picker_overlay,
 };
-use crate::tui::{Role, Theme};
+use crate::tui::{ResolvedColorScheme, Role};
 
 pub(super) const WORKBENCH_MIN_CHAT_HEIGHT: u16 = 1;
 pub(super) const WORKBENCH_MIN_COMPOSE_HEIGHT: u16 = 4;
@@ -50,7 +50,10 @@ pub(crate) fn render(frame: &mut Frame, state: &mut AppState) {
 fn render_header(frame: &mut Frame, area: Rect, state: &AppState) {
     let mut spans = vec![Span::styled(
         "Agentmux",
-        state.theme.style(Role::Accent).add_modifier(Modifier::BOLD),
+        state
+            .color_scheme
+            .style(Role::Accent)
+            .add_modifier(Modifier::BOLD),
     )];
     // A relay-wide (`@GLOBAL`) sender is bound to no bundle, so the `Bundle:`
     // field is meaningless — the principal id already encodes the namespace. The
@@ -60,7 +63,10 @@ fn render_header(frame: &mut Frame, area: Rect, state: &AppState) {
         spans.push(Span::raw("  Bundle: "));
         spans.push(Span::styled(
             state.namespace.clone(),
-            state.theme.style(Role::Accent).add_modifier(Modifier::BOLD),
+            state
+                .color_scheme
+                .style(Role::Accent)
+                .add_modifier(Modifier::BOLD),
         ));
     }
     spans.push(Span::raw(format!(
@@ -69,7 +75,7 @@ fn render_header(frame: &mut Frame, area: Rect, state: &AppState) {
         state.pending_deliveries_count()
     )));
     let paragraph = Paragraph::new(vec![Line::from(spans)])
-        .style(state.theme.style(Role::Surface));
+        .style(state.color_scheme.style(Role::Surface));
     frame.render_widget(paragraph, area);
 }
 
@@ -139,33 +145,36 @@ fn render_footer(frame: &mut Frame, area: Rect, state: &AppState) {
     let status_line = state
         .status_history
         .front()
-        .map(|entry| render_status_line(entry, &state.theme))
+        .map(|entry| render_status_line(entry, &state.color_scheme))
         .unwrap_or_else(|| Line::from(startup_status(state)));
     let mut spans = vec![
         Span::styled(
             mode_label,
-            state.theme.style(Role::Accent).add_modifier(Modifier::BOLD),
+            state
+                .color_scheme
+                .style(Role::Accent)
+                .add_modifier(Modifier::BOLD),
         ),
         Span::raw("  "),
-        Span::styled(toggle_hint, state.theme.style(Role::Attention)),
+        Span::styled(toggle_hint, state.color_scheme.style(Role::Attention)),
         Span::raw("  "),
     ];
     spans.extend(status_line.spans);
     let footer = Paragraph::new(Line::from(spans))
         .wrap(ratatui::widgets::Wrap { trim: false })
-        .style(state.theme.style(Role::Surface));
+        .style(state.color_scheme.style(Role::Surface));
     frame.render_widget(footer, area);
 }
 
 fn render_status_line(
     entry: &super::super::state::StatusEntry,
-    theme: &Theme,
+    scheme: &ResolvedColorScheme,
 ) -> Line<'static> {
     match entry.code.as_ref() {
         Some(code) => Line::from(vec![
             Span::styled(
                 format!("[{code}] "),
-                theme.style(Role::Danger).add_modifier(Modifier::BOLD),
+                scheme.style(Role::Danger).add_modifier(Modifier::BOLD),
             ),
             Span::raw(entry.message.clone()),
         ]),
@@ -178,7 +187,7 @@ mod tests {
     use super::*;
     use ratatui::{Terminal, backend::TestBackend};
 
-    use crate::tui::Theme;
+    use crate::tui::ResolvedColorScheme;
     use crate::tui::state::{ScreenMode, TuiLaunchOptions};
 
     fn workbench() -> AppState {
@@ -191,7 +200,7 @@ mod tests {
             look_lines: None,
             available_bundles: vec!["agentmux".to_string()],
             bindings: None,
-            theme: Theme::default(),
+            color_scheme: ResolvedColorScheme::default(),
         })
     }
 
@@ -268,20 +277,20 @@ mod theme_tests {
     use super::*;
     use ratatui::{Terminal, backend::TestBackend};
 
-    use crate::tui::Theme;
+    use crate::tui::ResolvedColorScheme;
     use crate::tui::state::TuiLaunchOptions;
 
-    fn themed_state(theme: Theme) -> AppState {
+    fn themed_state(scheme: ResolvedColorScheme) -> AppState {
         AppState::new(TuiLaunchOptions {
             namespace: "agentmux".to_string(),
             sender_session: "tui".to_string(),
             relay_socket: std::path::PathBuf::from(
-                "/tmp/agentmux-frame-theme-render.sock",
+                "/tmp/agentmux-frame-scheme-render.sock",
             ),
             look_lines: None,
             available_bundles: vec!["agentmux".to_string()],
             bindings: None,
-            theme,
+            color_scheme: scheme,
         })
     }
 
@@ -298,33 +307,37 @@ mod theme_tests {
         (cell.symbol().to_string(), cell.fg, cell.bg)
     }
 
-    /// The header brand and the footer surface follow the active theme: the
+    /// The header brand and the footer surface follow the active scheme: the
     /// same pixels that were hardcoded now resolve through roles, and a
-    /// second theme visibly differs.
+    /// second scheme visibly differs.
     #[test]
     fn header_and_footer_follow_the_active_theme() {
-        for (theme, brand) in [
-            (Theme::default(), ratatui::style::Color::Cyan),
+        for (scheme, brand) in [
+            (ResolvedColorScheme::default(), ratatui::style::Color::Cyan),
             (
-                Theme::named("contrast").expect("contrast theme exists"),
+                ResolvedColorScheme::named(
+                    "contrast",
+                    crate::tui::ColorDepth::TrueColor,
+                )
+                .expect("contrast scheme exists"),
                 ratatui::style::Color::LightCyan,
             ),
         ] {
-            let mut state = themed_state(theme);
+            let scheme_name = scheme.name().to_string();
+            let mut state = themed_state(scheme);
             let (symbol, fg, _) = cell_at(&mut state, 0, 0);
             assert_eq!(symbol, "A", "header brand moved");
             assert_eq!(
-                fg,
-                brand,
-                "header brand does not follow the {} theme",
-                theme.name()
+                fg, brand,
+                "header brand does not follow the {} scheme",
+                scheme_name
             );
             let (_, _, bg) = cell_at(&mut state, 5, 29);
             assert_eq!(
                 bg,
-                theme.style(Role::Surface).bg.unwrap(),
-                "footer surface does not follow the {} theme",
-                theme.name()
+                state.color_scheme.style(Role::Surface).bg.unwrap(),
+                "footer surface does not follow the {} scheme",
+                scheme_name
             );
         }
     }

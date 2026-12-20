@@ -27,7 +27,7 @@ use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 
 use agentmux::{
     relay::RelayStreamEvent,
-    tui::{Theme, TuiLaunchOptions, workbench::Workbench},
+    tui::{ResolvedColorScheme, TuiLaunchOptions, workbench::Workbench},
 };
 
 mod bundle_picker;
@@ -52,7 +52,7 @@ fn make_state() -> Workbench {
             "secondary".to_string(),
         ],
         bindings: None,
-        theme: Theme::default(),
+        color_scheme: ResolvedColorScheme::default(),
     })
 }
 

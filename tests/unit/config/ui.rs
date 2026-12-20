@@ -916,20 +916,20 @@ const EXPECTED_BASE_BEHAVIORS: &[(&str, &[&str])] = &[
 /// failing on a theme they never consume.
 #[test]
 fn known_theme_loads_unvalidated() {
-    let loaded = load_bindings("theme = \"contrast\"\n")
+    let loaded = load_bindings("color-scheme = \"contrast\"\n")
         .expect("known theme must load")
         .expect("ui.toml declares a theme");
-    assert_eq!(loaded.theme.as_deref(), Some("contrast"));
+    assert_eq!(loaded.color_scheme.as_deref(), Some("contrast"));
 }
 
 /// An unknown theme name loads the same way: the shared loader does not
 /// judge it. TUI startup and `check` refuse it instead.
 #[test]
 fn unknown_theme_loads_unvalidated() {
-    let loaded = load_bindings("theme = \"midnight\"\n")
-        .expect("unknown theme must still load")
+    let loaded = load_bindings("color-scheme = \"midnight\"\n")
+        .expect("unknown color scheme must still load")
         .expect("ui.toml declares a theme");
-    assert_eq!(loaded.theme.as_deref(), Some("midnight"));
+    assert_eq!(loaded.color_scheme.as_deref(), Some("midnight"));
 }
 
 /// An absent theme key selects nothing: the TUI runs its default theme.
@@ -940,7 +940,7 @@ fn absent_theme_selects_nothing() {
     )
     .expect("theme-less ui.toml must load")
     .expect("ui.toml declares bindings");
-    assert_eq!(loaded.theme, None);
+    assert_eq!(loaded.color_scheme, None);
 }
 
 /// The consuming-edge validator accepts the built-ins, refuses unknown
@@ -948,26 +948,27 @@ fn absent_theme_selects_nothing() {
 /// defaulting them.
 #[test]
 fn theme_validator_accepts_known_rejects_unknown_and_blank() {
-    use agentmux::configuration::validated_ui_theme;
+    use agentmux::configuration::validated_ui_color_scheme;
     use std::path::Path;
 
     let path = Path::new("ui.toml");
     for known in ["default", "contrast"] {
         assert!(
-            validated_ui_theme(path, known).is_ok(),
+            validated_ui_color_scheme(path, known).is_ok(),
             "{known} must validate"
         );
     }
-    let error = validated_ui_theme(path, "midnight")
-        .expect_err("unknown theme must fail validation");
+    let error = validated_ui_color_scheme(path, "midnight")
+        .expect_err("unknown color scheme must fail validation");
     let rendered = error.to_string();
-    for fragment in ["unknown theme", "midnight", "default", "contrast"] {
+    for fragment in ["unknown color scheme", "midnight", "default", "contrast"]
+    {
         assert!(
             rendered.contains(fragment),
             "error names the fault, value, and built-ins: {rendered}"
         );
     }
-    let blank = validated_ui_theme(path, "   ")
+    let blank = validated_ui_color_scheme(path, "   ")
         .expect_err("blank theme must fail validation");
     assert!(
         blank.to_string().contains("must name a built-in"),

@@ -1,10 +1,10 @@
-//! Named color roles and built-in themes for TUI rendering.
+//! Named color roles and built-in color schemes for TUI rendering.
 //!
-//! Call sites name a role, never a color: the theme decides what each role
-//! looks like, so a new theme re-skins the whole surface without touching
-//! rendering code. Modifiers (`BOLD`, `DIM`) stay at the call site — they
-//! are local emphasis decisions, not palette — while every foreground and
-//! background color flows through here.
+//! Call sites name a role, never a color: the active scheme decides what
+//! each role looks like, so switching schemes re-skins the whole surface
+//! without touching rendering code. Modifiers (`BOLD`, `DIM`) stay at the
+//! call site — they are local emphasis decisions, not palette — while
+//! every foreground and background color flows through here.
 //!
 //! Two vocabularies live in the one [`Role`] enum, and the distinction is
 //! load-bearing for cross-client sharing. The *core* roles (`accent`,
@@ -13,17 +13,28 @@
 //! web client can adopt them later without rework. The *content* roles
 //! (`user`, `agent`, `cognition`, `tool`, `result`, `update`) tint TUI-only
 //! snapshot content and carry no sharing promise; they are filed here rather
-//! than in a second enum so one exhaustive match keeps every theme complete.
+//! than in a second enum so one exhaustive role list keeps every scheme
+//! complete.
 //!
-//! A theme is a named, complete assignment: [`Theme::style`] matches every
-//! role for every built-in theme, so adding a role fails to compile until
-//! each theme defines it. There is no file format for operator themes in v1;
-//! `ui.toml` selects a built-in by name, and an unknown name is refused at
-//! load.
+//! A scheme is a named, complete assignment of colors to roles plus an
+//! optional root background. Schemes ship as embedded TOML artifacts parsed
+//! and validated here; a *theme* in the wider vocabulary is a future
+//! presentation bundle (glyph sets, borders) that names a preferred scheme
+//! and is not represented in this module.
+
+use std::sync::OnceLock;
 
 use ratatui::style::{Color, Style};
+use serde::Deserialize;
 
-/// One semantic color slot. Resolved to a style through [`Theme::style`].
+mod quantize;
+mod validate;
+
+use quantize::{nearest_256, nearest_named_color, palette256_reference};
+pub use validate::validate_color_scheme;
+
+/// One semantic color slot. Resolved to a style through
+/// [`ResolvedColorScheme::style`].
 ///
 /// Kebab-case names are the stable cross-client spelling; [`Role::name`]
 /// and [`Role::from_name`] are the vocabulary's forward and reverse
@@ -36,14 +47,14 @@ pub enum Role {
     Attention,
     /// De-emphasized text: hints, unfocused chrome, pending placeholders.
     Muted,
-    /// Unavailable items. Reads as muted today; a separate role so a theme
+    /// Unavailable items. Reads as muted today; a separate role so a scheme
     /// can diverge them.
     Disabled,
     /// Ordinary body text.
     Text,
     /// Flat background fills behind chrome bars and unfocused selections.
     Surface,
-    /// The focused selection: light text on a filled background.
+    /// The focused selection: text on a filled background.
     Selection,
     /// Healthy and successful states.
     Ok,
@@ -66,7 +77,7 @@ pub enum Role {
 }
 
 impl Role {
-    /// Every role, so a caller can ask what a theme defines in full.
+    /// Every role, so a caller can ask what a scheme defines in full.
     pub const ALL: [Role; 16] = [
         Role::Accent,
         Role::Attention,
@@ -119,209 +130,662 @@ impl Role {
     pub fn from_name(name: &str) -> Option<Role> {
         Role::ALL.into_iter().find(|role| role.name() == name)
     }
+
+    /// This role's index in [`Role::ALL`], for table storage.
+    ///
+    /// Hand-written rather than derived by searching `ALL`, so the test
+    /// asserting the two agree has something to catch.
+    #[must_use]
+    pub const fn position(self) -> usize {
+        match self {
+            Role::Accent => 0,
+            Role::Attention => 1,
+            Role::Muted => 2,
+            Role::Disabled => 3,
+            Role::Text => 4,
+            Role::Surface => 5,
+            Role::Selection => 6,
+            Role::Ok => 7,
+            Role::Warning => 8,
+            Role::Danger => 9,
+            Role::User => 10,
+            Role::Agent => 11,
+            Role::Cognition => 12,
+            Role::Tool => 13,
+            Role::Result => 14,
+            Role::Update => 15,
+        }
+    }
 }
 
-/// A built-in theme, selectable by name from `ui.toml`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ThemeName {
-    /// The long-standing look: every role carries exactly the color the
-    /// inline literals used before themes existed.
-    Default,
-    /// Brighter accents on the same 16-color palette; same roles, more
-    /// separation between emphasis levels.
-    Contrast,
+/// How deeply the running terminal can reproduce colors.
+///
+/// Decided once at startup from the environment and stored in app state;
+/// resolution quantizes hex primaries down to it. Named-alias primaries
+/// emit their named color at every depth and are unaffected.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ColorDepth {
+    /// The terminal reproduces 24-bit RGB.
+    #[default]
+    TrueColor,
+    /// The terminal reproduces the 256-color palette.
+    Color256,
+    /// The terminal reproduces only the 16 named slots.
+    Color16,
 }
 
-impl ThemeName {
-    /// Every built-in theme, so validation can name them all when refusing
-    /// an unknown one.
-    pub const ALL: [ThemeName; 2] = [ThemeName::Default, ThemeName::Contrast];
+impl ColorDepth {
+    /// Every depth, for conformance sweeps that must answer for each.
+    pub const ALL: [ColorDepth; 3] = [
+        ColorDepth::TrueColor,
+        ColorDepth::Color256,
+        ColorDepth::Color16,
+    ];
 
-    /// This theme's name in `ui.toml`. Kebab-case, matching the role
-    /// vocabulary's spelling convention.
+    /// The depth the current environment advertises.
+    #[must_use]
+    pub fn from_env() -> Self {
+        Self::from_env_values(
+            std::env::var("COLORTERM").ok().as_deref(),
+            std::env::var("TERM").ok().as_deref(),
+        )
+    }
+
+    /// The same decision from explicit values, so tests need no environment.
+    ///
+    /// Conservative by construction: truecolor only on an explicit
+    /// `COLORTERM`, then 256 on a `TERM` naming it, else 16. A terminal
+    /// whose environment understates it still renders every scheme — hex
+    /// primaries merely quantize further than they had to.
+    #[must_use]
+    pub fn from_env_values(
+        colorterm: Option<&str>,
+        term: Option<&str>,
+    ) -> Self {
+        if matches!(colorterm, Some("truecolor" | "24bit")) {
+            return ColorDepth::TrueColor;
+        }
+        if term.is_some_and(|term| term.contains("256color")) {
+            return ColorDepth::Color256;
+        }
+        ColorDepth::Color16
+    }
+
+    /// This depth's name, for provenance display.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
-            ThemeName::Default => "default",
-            ThemeName::Contrast => "contrast",
+            ColorDepth::TrueColor => "truecolor",
+            ColorDepth::Color256 => "256-color",
+            ColorDepth::Color16 => "16-color",
         }
-    }
-
-    /// The built-in theme a `ui.toml` name denotes, if any does.
-    #[must_use]
-    pub fn from_name(name: &str) -> Option<ThemeName> {
-        ThemeName::ALL
-            .into_iter()
-            .find(|theme| theme.name() == name)
     }
 }
 
-/// A resolved theme: a complete role-to-style assignment.
+/// The 16 named slots and their VGA reference triplets, in palette order.
 ///
-/// Built once at startup from the configured theme name and carried on
-/// `AppState`, so rendering resolves roles without parsing or lookup.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Theme {
-    name: ThemeName,
+/// The reference values are what quantization and contrast claims are
+/// computed against; a real terminal's slots are its own to define, which
+/// is precisely why named primaries emit the slot instead of the triplet.
+const NAMED_COLORS: [(&str, Color, (u8, u8, u8)); 16] = [
+    ("black", Color::Black, (0, 0, 0)),
+    ("red", Color::Red, (170, 0, 0)),
+    ("green", Color::Green, (0, 170, 0)),
+    ("yellow", Color::Yellow, (170, 85, 0)),
+    ("blue", Color::Blue, (0, 0, 170)),
+    ("magenta", Color::Magenta, (170, 0, 170)),
+    ("cyan", Color::Cyan, (0, 170, 170)),
+    ("gray", Color::Gray, (170, 170, 170)),
+    ("dark-gray", Color::DarkGray, (85, 85, 85)),
+    ("light-red", Color::LightRed, (255, 85, 85)),
+    ("light-green", Color::LightGreen, (85, 255, 85)),
+    ("light-yellow", Color::LightYellow, (255, 255, 85)),
+    ("light-blue", Color::LightBlue, (85, 85, 255)),
+    ("light-magenta", Color::LightMagenta, (255, 85, 255)),
+    ("light-cyan", Color::LightCyan, (85, 255, 255)),
+    ("white", Color::White, (255, 255, 255)),
+];
+
+fn named_color(name: &str) -> Option<Color> {
+    NAMED_COLORS
+        .iter()
+        .find(|(candidate, _, _)| *candidate == name)
+        .map(|(_, color, _)| *color)
 }
 
-impl Default for Theme {
-    /// The theme an unconfigured TUI runs: the long-standing look.
-    fn default() -> Self {
-        Theme {
-            name: ThemeName::Default,
+/// A channel's primary color: a terminal slot reference, or a fixed
+/// triplet.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Primary {
+    Named(Color),
+    Hex((u8, u8, u8)),
+}
+
+/// An authored 256-color alternate: a palette index, or a slot reference.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Alternate256 {
+    Index(u8),
+    Named(Color),
+}
+
+/// One resolved-or-raw color channel entry before depth resolution.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct ChannelSpec {
+    primary: Primary,
+    ansi256: Option<Alternate256>,
+    ansi16: Option<Color>,
+}
+
+impl ChannelSpec {
+    fn has_hex_primary(self) -> bool {
+        matches!(self.primary, Primary::Hex(_))
+    }
+}
+
+/// One role's channel assignments. Which channels are present is the
+/// completeness contract: foreground-required roles carry `fg` only,
+/// `surface` carries `bg` only, and `selection` carries both.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct RoleSpec {
+    fg: Option<ChannelSpec>,
+    bg: Option<ChannelSpec>,
+}
+
+/// A parsed built-in scheme definition, before depth resolution.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ColorSchemeDef {
+    name: String,
+    background: Option<ChannelSpec>,
+    roles: [RoleSpec; 16],
+}
+
+impl ColorSchemeDef {
+    /// This scheme's registry name.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSchemeFile {
+    name: String,
+    #[serde(default)]
+    background: Option<RawChannelEntry>,
+    roles: std::collections::BTreeMap<String, RawRoleEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum RawRoleEntry {
+    Shorthand(String),
+    Table(RawRoleTable),
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawRoleTable {
+    #[serde(default)]
+    fg: Option<RawChannelEntry>,
+    #[serde(default)]
+    bg: Option<RawChannelEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum RawChannelEntry {
+    Shorthand(String),
+    Table(RawChannelTableDef),
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawChannelTableDef {
+    rgb: String,
+    #[serde(default, rename = "ansi-256")]
+    ansi256: Option<RawAlternate256>,
+    #[serde(default, rename = "ansi-16")]
+    ansi16: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum RawAlternate256 {
+    Index(u32),
+    Name(String),
+}
+
+fn parse_hex(value: &str) -> Option<(u8, u8, u8)> {
+    let digits = value.strip_prefix('#')?;
+    if digits.len() != 6
+        || !digits.chars().all(|character| {
+            character.is_ascii_digit() || ('a'..='f').contains(&character)
+        })
+    {
+        return None;
+    }
+    let byte = |at: usize| u8::from_str_radix(&digits[at..at + 2], 16).ok();
+    Some((byte(0)?, byte(2)?, byte(4)?))
+}
+
+fn spec_from_shorthand(value: &str) -> Result<ChannelSpec, String> {
+    let primary = if value.starts_with('#') {
+        Primary::Hex(
+            parse_hex(value)
+                .ok_or_else(|| format!("non-canonical hex color: {value}"))?,
+        )
+    } else {
+        Primary::Named(
+            named_color(value)
+                .ok_or_else(|| format!("unknown named color: {value}"))?,
+        )
+    };
+    Ok(ChannelSpec {
+        primary,
+        ansi256: None,
+        ansi16: None,
+    })
+}
+
+fn spec_from_table(table: &RawChannelTableDef) -> Result<ChannelSpec, String> {
+    let primary =
+        Primary::Hex(parse_hex(&table.rgb).ok_or_else(|| {
+            format!("non-canonical rgb color: {}", table.rgb)
+        })?);
+    let ansi256 = match &table.ansi256 {
+        None => None,
+        Some(RawAlternate256::Index(index)) => {
+            Some(Alternate256::Index(u8::try_from(*index).map_err(|_| {
+                format!("ansi-256 index out of range: {index}")
+            })?))
+        },
+        Some(RawAlternate256::Name(name)) => {
+            Some(Alternate256::Named(named_color(name).ok_or_else(|| {
+                format!("unknown ansi-256 named color: {name}")
+            })?))
+        },
+    };
+    let ansi16 =
+        match &table.ansi16 {
+            None => None,
+            Some(name) => Some(named_color(name).ok_or_else(|| {
+                format!("unknown ansi-16 named color: {name}")
+            })?),
+        };
+    Ok(ChannelSpec {
+        primary,
+        ansi256,
+        ansi16,
+    })
+}
+
+fn spec_from_raw(raw: &RawChannelEntry) -> Result<ChannelSpec, String> {
+    match raw {
+        RawChannelEntry::Shorthand(value) => spec_from_shorthand(value),
+        RawChannelEntry::Table(table) => spec_from_table(table),
+    }
+}
+
+/// Parses and validates one scheme artifact.
+///
+/// Completeness is per channel: foreground-required roles declare `fg`
+/// and no `bg`, `surface` declares `bg` and no `fg`, `selection`
+/// declares both. A scheme carrying any hex primary must declare a root
+/// background. Every shipped artifact is held to this by conformance
+/// tests; a refusal here names the role, channel, or value at fault.
+pub fn parse_color_scheme(text: &str) -> Result<ColorSchemeDef, String> {
+    let raw: RawSchemeFile =
+        toml::from_str(text).map_err(|source| source.to_string())?;
+    if raw.name.is_empty()
+        || !raw.name.chars().all(|character| {
+            character.is_ascii_lowercase()
+                || character.is_ascii_digit()
+                || character == '-'
+        })
+    {
+        return Err(format!("invalid scheme name: {}", raw.name));
+    }
+    for key in raw.roles.keys() {
+        if Role::from_name(key).is_none() {
+            return Err(format!("unknown role: {key}"));
         }
     }
+    let mut roles = [RoleSpec { fg: None, bg: None }; 16];
+    let mut has_hex = false;
+    for role in Role::ALL {
+        let entry = raw.roles.get(role.name()).ok_or_else(|| {
+            format!("scheme {} is missing role {}", raw.name, role.name())
+        })?;
+        let spec = match entry {
+            RawRoleEntry::Shorthand(value) => RoleSpec {
+                fg: Some(spec_from_shorthand(value)?),
+                bg: None,
+            },
+            RawRoleEntry::Table(table) => RoleSpec {
+                fg: match &table.fg {
+                    Some(channel) => Some(spec_from_raw(channel)?),
+                    None => None,
+                },
+                bg: match &table.bg {
+                    Some(channel) => Some(spec_from_raw(channel)?),
+                    None => None,
+                },
+            },
+        };
+        has_hex |= spec.fg.is_some_and(ChannelSpec::has_hex_primary)
+            || spec.bg.is_some_and(ChannelSpec::has_hex_primary);
+        let complete = match role {
+            Role::Surface => spec.fg.is_none() && spec.bg.is_some(),
+            Role::Selection => spec.fg.is_some() && spec.bg.is_some(),
+            _ => spec.fg.is_some() && spec.bg.is_none(),
+        };
+        if !complete {
+            return Err(format!(
+                "scheme {} role {} has incomplete channels",
+                raw.name,
+                role.name()
+            ));
+        }
+        roles[role.position()] = spec;
+    }
+    let background = match raw.background {
+        Some(channel) => {
+            let spec = spec_from_raw(&channel)?;
+            has_hex |= spec.has_hex_primary();
+            Some(spec)
+        },
+        None => None,
+    };
+    if has_hex && background.is_none() {
+        return Err(format!(
+            "scheme {} carries hex primaries but declares no root background",
+            raw.name
+        ));
+    }
+    Ok(ColorSchemeDef {
+        name: raw.name,
+        background,
+        roles,
+    })
 }
 
-impl Theme {
-    /// The theme a `ui.toml` name denotes, or `None` where it names no
-    /// built-in. The configuration loader refuses unknown names, so this
-    /// answers `None` only for a caller that bypassed validation.
-    #[must_use]
-    pub fn named(name: &str) -> Option<Theme> {
-        ThemeName::from_name(name).map(|theme| Theme { name: theme })
-    }
+/// The embedded scheme artifacts, in picker order.
+const SCHEME_TEXTS: &[&str] = &[
+    include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/data/configuration/color-schemes/default.toml"
+    )),
+    include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/data/configuration/color-schemes/contrast.toml"
+    )),
+];
 
-    /// This theme's name, as written in `ui.toml`.
+/// Every built-in scheme, parsed once.
+///
+/// Parsing a shipped artifact cannot fail in a tested build — the
+/// conformance tests run the same parser over the same texts — so a
+/// failure here is a defect in the shipped data, reported as a panic
+/// rather than a silent fallback scheme.
+#[must_use]
+pub fn shipped_color_schemes() -> &'static [ColorSchemeDef] {
+    static SCHEMES: OnceLock<Vec<ColorSchemeDef>> = OnceLock::new();
+    SCHEMES.get_or_init(|| {
+        SCHEME_TEXTS
+            .iter()
+            .map(|text| {
+                parse_color_scheme(text)
+                    .expect("shipped color scheme parses and validates")
+            })
+            .collect()
+    })
+}
+
+/// Every built-in scheme name, in picker order.
+#[must_use]
+pub fn color_scheme_names() -> Vec<&'static str> {
+    shipped_color_schemes()
+        .iter()
+        .map(ColorSchemeDef::name)
+        .collect()
+}
+
+/// The built-in scheme a name denotes, if any does.
+#[must_use]
+pub fn color_scheme_def(name: &str) -> Option<&'static ColorSchemeDef> {
+    shipped_color_schemes()
+        .iter()
+        .find(|scheme| scheme.name == name)
+}
+
+/// The preserved legacy schemes, exempt from legibility floors.
+const LEGACY_SCHEME_NAMES: [&str; 2] = ["default", "contrast"];
+
+/// Whether a scheme name denotes a preserved legacy scheme.
+#[must_use]
+pub fn is_legacy_color_scheme(name: &str) -> bool {
+    LEGACY_SCHEME_NAMES.contains(&name)
+}
+
+/// How a scheme resolved at the decided depth, for picker annotation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ResolutionPath {
+    /// Every entry resolved from a named-alias primary.
+    Alias,
+    /// At least one entry used an authored depth alternate.
+    AuthoredAlternate,
+    /// At least one hex primary quantized down the ladder.
+    Quantized,
+}
+
+impl ResolutionPath {
+    /// This path's name, for display.
     #[must_use]
     pub const fn name(self) -> &'static str {
-        self.name.name()
+        match self {
+            ResolutionPath::Alias => "alias",
+            ResolutionPath::AuthoredAlternate => "authored alternate",
+            ResolutionPath::Quantized => "quantized",
+        }
+    }
+}
+
+/// A scheme resolved for one depth: the full role-to-style table plus
+/// the root background color, computed once and cached by the caller.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ResolvedColorScheme {
+    name: String,
+    styles: [Style; 16],
+    background: Option<Color>,
+    path: ResolutionPath,
+}
+
+impl Default for ResolvedColorScheme {
+    /// The `default` scheme at truecolor depth: the long-standing look.
+    fn default() -> Self {
+        resolve_named_color_scheme("default", ColorDepth::TrueColor)
+            .expect("the default scheme is built in")
+    }
+}
+
+impl ResolvedColorScheme {
+    /// The built-in scheme a name denotes, resolved for a depth.
+    #[must_use]
+    pub fn named(name: &str, depth: ColorDepth) -> Option<Self> {
+        resolve_named_color_scheme(name, depth)
     }
 
-    /// The style this theme gives a role: its foreground and background
-    /// colors, without modifiers. Call sites add emphasis (`BOLD`, `DIM`)
-    /// themselves; the theme owns palette, not weight.
-    ///
-    /// Exhaustive over themes times roles, so a new role or theme fails to
-    /// compile until every combination is defined.
+    /// This scheme's registry name.
     #[must_use]
-    pub fn style(self, role: Role) -> Style {
-        let (foreground, background) = match (self.name, role) {
-            (ThemeName::Default, Role::Accent) => (Some(Color::Cyan), None),
-            (ThemeName::Default, Role::Attention) => {
-                (Some(Color::Yellow), None)
-            },
-            (ThemeName::Default, Role::Muted) => (Some(Color::DarkGray), None),
-            (ThemeName::Default, Role::Disabled) => {
-                (Some(Color::DarkGray), None)
-            },
-            (ThemeName::Default, Role::Text) => (Some(Color::White), None),
-            (ThemeName::Default, Role::Surface) => {
-                (None, Some(Color::DarkGray))
-            },
-            (ThemeName::Default, Role::Selection) => {
-                (Some(Color::White), Some(Color::Blue))
-            },
-            (ThemeName::Default, Role::Ok) => (Some(Color::Green), None),
-            (ThemeName::Default, Role::Warning) => (Some(Color::Yellow), None),
-            (ThemeName::Default, Role::Danger) => (Some(Color::Red), None),
-            (ThemeName::Default, Role::User) => (Some(Color::Green), None),
-            (ThemeName::Default, Role::Agent) => (Some(Color::Cyan), None),
-            (ThemeName::Default, Role::Cognition) => {
-                (Some(Color::Yellow), None)
-            },
-            (ThemeName::Default, Role::Tool) => (Some(Color::Magenta), None),
-            (ThemeName::Default, Role::Result) => (Some(Color::Blue), None),
-            (ThemeName::Default, Role::Update) => (Some(Color::White), None),
-            (ThemeName::Contrast, Role::Accent) => {
-                (Some(Color::LightCyan), None)
-            },
-            (ThemeName::Contrast, Role::Attention) => {
-                (Some(Color::LightYellow), None)
-            },
-            (ThemeName::Contrast, Role::Muted) => (Some(Color::Gray), None),
-            (ThemeName::Contrast, Role::Disabled) => {
-                (Some(Color::DarkGray), None)
-            },
-            (ThemeName::Contrast, Role::Text) => (Some(Color::White), None),
-            (ThemeName::Contrast, Role::Surface) => (None, Some(Color::Black)),
-            (ThemeName::Contrast, Role::Selection) => {
-                (Some(Color::Black), Some(Color::LightBlue))
-            },
-            (ThemeName::Contrast, Role::Ok) => (Some(Color::LightGreen), None),
-            (ThemeName::Contrast, Role::Warning) => {
-                (Some(Color::LightYellow), None)
-            },
-            (ThemeName::Contrast, Role::Danger) => {
-                (Some(Color::LightRed), None)
-            },
-            (ThemeName::Contrast, Role::User) => {
-                (Some(Color::LightGreen), None)
-            },
-            (ThemeName::Contrast, Role::Agent) => {
-                (Some(Color::LightCyan), None)
-            },
-            (ThemeName::Contrast, Role::Cognition) => {
-                (Some(Color::LightYellow), None)
-            },
-            (ThemeName::Contrast, Role::Tool) => {
-                (Some(Color::LightMagenta), None)
-            },
-            (ThemeName::Contrast, Role::Result) => {
-                (Some(Color::LightBlue), None)
-            },
-            (ThemeName::Contrast, Role::Update) => (Some(Color::White), None),
-        };
-        let mut style = Style::default();
-        if let Some(foreground) = foreground {
-            style = style.fg(foreground);
-        }
-        if let Some(background) = background {
-            style = style.bg(background);
-        }
-        style
+    pub fn name(&self) -> &str {
+        &self.name
     }
+
+    /// The root background to paint the whole frame, if declared.
+    #[must_use]
+    pub const fn background(&self) -> Option<Color> {
+        self.background
+    }
+
+    /// How this resolution was reached at its depth.
+    #[must_use]
+    pub const fn resolution_path(&self) -> ResolutionPath {
+        self.path
+    }
+
+    /// The style this scheme gives a role: its foreground and background
+    /// colors, without modifiers. Call sites add emphasis (`BOLD`, `DIM`)
+    /// themselves; the scheme owns palette, not weight.
+    #[must_use]
+    pub fn style(&self, role: Role) -> Style {
+        self.styles[role.position()]
+    }
+}
+
+/// The scheme a name denotes, resolved for a depth.
+#[must_use]
+pub fn resolve_named_color_scheme(
+    name: &str,
+    depth: ColorDepth,
+) -> Option<ResolvedColorScheme> {
+    color_scheme_def(name)
+        .map(|definition| resolve_color_scheme(definition, depth))
+}
+
+/// Resolves a scheme definition for a depth, quantizing hex primaries
+/// that carry no authored alternate for it.
+///
+/// Reduction is nearest-entry by squared Euclidean distance with
+/// strict-less comparison, scanning named entries first, then the
+/// 6×6×6 cube, then the gray ramp — so ties keep the first-seen entry,
+/// including named entries that duplicate cube values.
+#[must_use]
+pub fn resolve_color_scheme(
+    definition: &ColorSchemeDef,
+    depth: ColorDepth,
+) -> ResolvedColorScheme {
+    let mut path = ResolutionPath::Alias;
+    let mut resolve_channel = |spec: &ChannelSpec| -> Color {
+        match resolve_spec(spec, depth) {
+            (color, ResolutionPath::Alias) => color,
+            (color, channel_path) => {
+                path = stronger_path(path, channel_path);
+                color
+            },
+        }
+    };
+    let mut styles = [Style::default(); 16];
+    for role in Role::ALL {
+        let spec = definition.roles[role.position()];
+        let mut style = Style::default();
+        if let Some(fg) = spec.fg {
+            style = style.fg(resolve_channel(&fg));
+        }
+        if let Some(bg) = spec.bg {
+            style = style.bg(resolve_channel(&bg));
+        }
+        styles[role.position()] = style;
+    }
+    let background = definition.background.map(|spec| resolve_channel(&spec));
+    ResolvedColorScheme {
+        name: definition.name.clone(),
+        styles,
+        background,
+        path,
+    }
+}
+
+fn stronger_path(
+    left: ResolutionPath,
+    right: ResolutionPath,
+) -> ResolutionPath {
+    match (left, right) {
+        (ResolutionPath::AuthoredAlternate, _)
+        | (_, ResolutionPath::AuthoredAlternate) => {
+            ResolutionPath::AuthoredAlternate
+        },
+        (ResolutionPath::Quantized, _) | (_, ResolutionPath::Quantized) => {
+            ResolutionPath::Quantized
+        },
+        _ => ResolutionPath::Alias,
+    }
+}
+
+fn resolve_spec(
+    spec: &ChannelSpec,
+    depth: ColorDepth,
+) -> (Color, ResolutionPath) {
+    match depth {
+        ColorDepth::TrueColor => match spec.primary {
+            Primary::Named(color) => (color, ResolutionPath::Alias),
+            Primary::Hex((r, g, b)) => {
+                (Color::Rgb(r, g, b), ResolutionPath::Alias)
+            },
+        },
+        ColorDepth::Color256 => match spec.ansi256 {
+            Some(Alternate256::Index(index)) => {
+                (Color::Indexed(index), ResolutionPath::AuthoredAlternate)
+            },
+            Some(Alternate256::Named(color)) => {
+                (color, ResolutionPath::AuthoredAlternate)
+            },
+            None => match spec.primary {
+                Primary::Named(color) => (color, ResolutionPath::Alias),
+                Primary::Hex(rgb) => (
+                    Color::Indexed(nearest_256(rgb)),
+                    ResolutionPath::Quantized,
+                ),
+            },
+        },
+        ColorDepth::Color16 => match spec.ansi16 {
+            Some(color) => (color, ResolutionPath::AuthoredAlternate),
+            None => match spec.primary {
+                Primary::Named(color) => (color, ResolutionPath::Alias),
+                Primary::Hex(rgb) => {
+                    (nearest_named_color(rgb), ResolutionPath::Quantized)
+                },
+            },
+        },
+    }
+}
+
+/// The reference triplet a resolved color claims for contrast purposes:
+/// named slots at their VGA values, indices at their palette values,
+/// RGB as written.
+fn reference_rgb(color: Color) -> (u8, u8, u8) {
+    match color {
+        Color::Rgb(r, g, b) => (r, g, b),
+        Color::Indexed(index) => palette256_reference(index),
+        named => NAMED_COLORS
+            .iter()
+            .find(|(_, candidate, _)| *candidate == named)
+            .map_or((0, 0, 0), |(_, _, reference)| *reference),
+    }
+}
+
+fn relative_luminance((r, g, b): (u8, u8, u8)) -> f64 {
+    let linearize = |channel: u8| -> f64 {
+        let scaled = f64::from(channel) / 255.0;
+        if scaled <= 0.03928 {
+            scaled / 12.92
+        } else {
+            ((scaled + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * linearize(r) + 0.7152 * linearize(g) + 0.0722 * linearize(b)
+}
+
+fn contrast_ratio(foreground: (u8, u8, u8), background: (u8, u8, u8)) -> f64 {
+    let first = relative_luminance(foreground);
+    let second = relative_luminance(background);
+    let (lighter, darker) = if first >= second {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    (lighter + 0.05) / (darker + 0.05)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn vocabulary_round_trips() {
-        for role in Role::ALL {
-            assert_eq!(Role::from_name(role.name()), Some(role));
-        }
-        for theme in ThemeName::ALL {
-            assert_eq!(ThemeName::from_name(theme.name()), Some(theme));
-            assert!(Theme::named(theme.name()).is_some());
-        }
-        assert_eq!(Role::from_name("not-a-role"), None);
-        assert_eq!(Theme::named("not-a-theme"), None);
-    }
-
-    #[test]
-    fn default_theme_carries_the_long_standing_look() {
-        let theme = Theme::default();
-        let cases = [
-            (Role::Accent, Some(Color::Cyan), None),
-            (Role::Attention, Some(Color::Yellow), None),
-            (Role::Muted, Some(Color::DarkGray), None),
-            (Role::Disabled, Some(Color::DarkGray), None),
-            (Role::Text, Some(Color::White), None),
-            (Role::Surface, None, Some(Color::DarkGray)),
-            (Role::Selection, Some(Color::White), Some(Color::Blue)),
-            (Role::Ok, Some(Color::Green), None),
-            (Role::Warning, Some(Color::Yellow), None),
-            (Role::Danger, Some(Color::Red), None),
-            (Role::User, Some(Color::Green), None),
-            (Role::Agent, Some(Color::Cyan), None),
-            (Role::Cognition, Some(Color::Yellow), None),
-            (Role::Tool, Some(Color::Magenta), None),
-            (Role::Result, Some(Color::Blue), None),
-            (Role::Update, Some(Color::White), None),
-        ];
-        for (role, foreground, background) in cases {
-            let style = theme.style(role);
-            let mut expected = Style::default();
-            if let Some(foreground) = foreground {
-                expected = expected.fg(foreground);
-            }
-            if let Some(background) = background {
-                expected = expected.bg(background);
-            }
-            assert_eq!(style, expected, "default role {}", role.name());
-        }
-    }
-}
+mod tests;

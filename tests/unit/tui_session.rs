@@ -4,7 +4,7 @@ use std::fs;
 use agentmux::{
     configuration::TuiConfiguration,
     runtime::tui_session::{
-        load_active_tui_configuration, load_ui_theme,
+        load_active_tui_configuration, load_ui_color_scheme_name,
         resolve_tui_launch_identity, resolve_tui_session_identity,
     },
 };
@@ -441,35 +441,41 @@ fn write_ui_text(configuration_root: &std::path::Path, body: &str) {
         .expect("write ui.toml");
 }
 
-/// The launch seam resolves a configured theme from a real ui.toml:
-/// absent selects the default, a built-in name selects that theme.
+/// The launch seam resolves a configured color scheme from a real ui.toml:
+/// absent selects no scheme (the built-in default applies at resolution),
+/// a built-in name selects that scheme.
 #[test]
 fn launch_theme_defaults_without_ui_toml() {
     let temporary = TempDir::new().expect("temporary");
-    let theme = load_ui_theme(&ConfigurationRoots::single(temporary.path()))
-        .expect("missing ui.toml must resolve to the default theme");
-    assert_eq!(theme.name(), "default");
+    let name = load_ui_color_scheme_name(&ConfigurationRoots::single(
+        temporary.path(),
+    ))
+    .expect("missing ui.toml must resolve to no configured scheme");
+    assert_eq!(name, None);
 }
 
 /// A named built-in survives the trip from file text to launch option.
 #[test]
 fn launch_theme_reads_contrast_from_ui_toml() {
     let temporary = TempDir::new().expect("temporary");
-    write_ui_text(temporary.path(), "theme = \"contrast\"\n");
-    let theme = load_ui_theme(&ConfigurationRoots::single(temporary.path()))
-        .expect("contrast must resolve");
-    assert_eq!(theme.name(), "contrast");
+    write_ui_text(temporary.path(), "color-scheme = \"contrast\"\n");
+    let name = load_ui_color_scheme_name(&ConfigurationRoots::single(
+        temporary.path(),
+    ))
+    .expect("contrast must resolve");
+    assert_eq!(name.as_deref(), Some("contrast"));
 }
 
 /// Unknown and blank theme names fail at launch with the built-ins named.
 #[test]
 fn launch_theme_refuses_unknown_and_blank() {
-    for body in ["theme = \"midnight\"\n", "theme = \"   \"\n"] {
+    for body in ["color-scheme = \"midnight\"\n", "color-scheme = \"   \"\n"] {
         let temporary = TempDir::new().expect("temporary");
         write_ui_text(temporary.path(), body);
-        let error =
-            load_ui_theme(&ConfigurationRoots::single(temporary.path()))
-                .expect_err("bad theme must fail at launch");
+        let error = load_ui_color_scheme_name(&ConfigurationRoots::single(
+            temporary.path(),
+        ))
+        .expect_err("bad color scheme must fail at launch");
         let rendered = error.to_string();
         assert!(
             rendered.contains("default") && rendered.contains("contrast"),
@@ -492,7 +498,7 @@ fn session_resolution_ignores_unknown_theme() {
     );
     write_ui_text(
         temporary.path(),
-        "default-bundle = \"agentmux\"\ntheme = \"midnight\"\n",
+        "default-bundle = \"agentmux\"\ncolor-scheme = \"midnight\"\n",
     );
     let resolved = resolve_tui_session_identity(
         &ConfigurationRoots::single(temporary.path()),

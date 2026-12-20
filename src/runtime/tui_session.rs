@@ -3,11 +3,11 @@
 use crate::configuration::{
     ConfigurationError, ConfigurationRoots, TuiConfiguration, load_policy_ids,
     load_tui_configuration, load_ui_configuration, ui_configuration_path,
-    validated_ui_theme,
+    validated_ui_color_scheme,
 };
 
 use super::error::RuntimeError;
-use crate::tui::{BindingConfiguration, Theme};
+use crate::tui::BindingConfiguration;
 
 const GLOBAL_SESSION_SUFFIX: &str = "@GLOBAL";
 
@@ -166,34 +166,38 @@ pub fn load_ui_binding_configuration(
         .and_then(|configuration| configuration.bindings))
 }
 
-/// Loads the operator's `ui.toml` theme selection as a resolved theme.
+/// Loads the operator's `ui.toml` color-scheme selection as a validated
+/// built-in name.
 ///
 /// A sibling of [`load_ui_binding_configuration`]: the loader refuses unknown
-/// names, so a missing file or no `theme` key resolves to the default theme
-/// and only a validated name reaches the resolver.
+/// names, so a missing file or no `color-scheme` key resolves to `None`
+/// (the built-in default applies at resolution) and only a validated name
+/// reaches the resolver.
 ///
 /// # Errors
 ///
 /// Returns `RuntimeError` when `ui.toml` is malformed, or (unreachably, if
 /// the loader did its job) when the configured name denotes no built-in.
-pub fn load_ui_theme(
+pub fn load_ui_color_scheme_name(
     configuration_roots: &ConfigurationRoots,
-) -> Result<Theme, RuntimeError> {
+) -> Result<Option<String>, RuntimeError> {
     let name = load_ui_configuration(configuration_roots)
         .map_err(|source| {
             map_configuration_error(source, "load UI configuration")
         })?
-        .and_then(|configuration| configuration.theme);
+        .and_then(|configuration| configuration.color_scheme);
     let Some(name) = name else {
-        return Ok(Theme::default());
+        return Ok(None);
     };
     let path =
         ui_configuration_path(configuration_roots).map_err(|source| {
             map_configuration_error(source, "load UI configuration")
         })?;
-    validated_ui_theme(&path, name.as_str()).map_err(|source| {
-        map_configuration_error(source, "load UI configuration")
-    })
+    validated_ui_color_scheme(&path, name.as_str())
+        .map(Some)
+        .map_err(|source| {
+            map_configuration_error(source, "load UI configuration")
+        })
 }
 
 fn resolve_bundle_name(

@@ -47,8 +47,9 @@ preset at runtime SHALL NOT modify `ui.toml`.
 
 #### Scenario: A selection that strands quitting is refused
 
-- **WHEN** a candidate preset selection would leave no quit action
-  reachable on either capability class
+- **WHEN** a candidate preset selection would leave one of the
+  capability classes with no reachable quit action (it loses its last
+  reachable quit)
 - **THEN** the selection is not applied
 - **AND** the refusal names quitting as the unreachable behavior
 

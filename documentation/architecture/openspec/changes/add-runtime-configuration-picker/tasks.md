@@ -1,9 +1,9 @@
 ## 1. Scheme registry and the `color-scheme` rename
 
-- [ ] 1.1 Rename the `ui.toml` key `theme` to `color-scheme` in the raw and typed configuration structs, the loader validation, TUI launch, pre-flight, and the starter `ui.toml` template; no alias is retained
-- [ ] 1.2 Add the `data/configuration/color-schemes/` artifacts for `default` and `contrast` converted from the current in-code values as named-alias entries with no root background, preserving background-only `surface` and dual-channel `selection`, with the resolved styles pinned byte-identical by test before any further change
-- [ ] 1.3 Replace the exhaustive in-code scheme match with the data-driven registry (explicit `include_str!` catalog; shorthand hex/alias entries and table entries with required `rgb` plus optional `ansi-256`/`ansi-16` alternates; complete-role validation) in the TUI theme module; configuration-side name validation reads the same registry
-- [ ] 1.4 Add the unknown-key diagnostic scenario coverage: a `ui.toml` still carrying `theme` fails loading naming `color-scheme`, and one-shot neighboring-key readers keep ignoring color-scheme *name* validation
+- [x] 1.1 Rename the `ui.toml` key `theme` to `color-scheme` in the raw and typed configuration structs, the loader validation, TUI launch, pre-flight, and the starter `ui.toml` template; no alias is retained
+- [x] 1.2 Add the `data/configuration/color-schemes/` artifacts for `default` and `contrast` converted from the current in-code values as named-alias entries with no root background, preserving background-only `surface` and dual-channel `selection`, with the resolved styles pinned byte-identical by test before any further change
+- [x] 1.3 Replace the exhaustive in-code scheme match with the data-driven registry (explicit `include_str!` catalog; shorthand hex/alias entries and table entries with required `rgb` plus optional `ansi-256`/`ansi-16` alternates; complete-role validation) in the TUI theme module; configuration-side name validation reads the same registry
+- [x] 1.4 Add the unknown-key diagnostic scenario coverage: a `ui.toml` still carrying `theme` fails loading naming `color-scheme`, and one-shot neighboring-key readers keep ignoring color-scheme *name* validation
 
 ## 2. Depth, quantization, legibility, and the curated slate
 

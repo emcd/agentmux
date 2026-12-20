@@ -43,7 +43,12 @@ pub use target::{
     autocomplete_recipient_input, merge_tui_targets,
     parse_tui_target_identifier, sender_bound_bundle,
 };
-pub use theme::{Role, Theme, ThemeName};
+pub use theme::{
+    ColorDepth, ColorSchemeDef, ResolutionPath, ResolvedColorScheme, Role,
+    color_scheme_def, color_scheme_names, is_legacy_color_scheme,
+    parse_color_scheme, resolve_color_scheme, resolve_named_color_scheme,
+    shipped_color_schemes, validate_color_scheme,
+};
 
 struct TerminalRestoreGuard;
 

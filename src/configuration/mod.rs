@@ -20,7 +20,7 @@ pub use loaders::{
     infer_sender_from_working_directory, inject_spawn_state_directory,
     load_bundle_configuration, load_bundle_group_memberships, load_policy_ids,
     load_tui_configuration, load_tui_configuration_file,
-    load_ui_configuration, validated_ui_theme,
+    load_ui_configuration, validated_ui_color_scheme,
 };
 pub use paths::{
     adapters_configuration_path, bundle_configuration_path,

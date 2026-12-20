@@ -235,7 +235,7 @@ pub(super) struct RawUiFile {
     #[serde(default)]
     pub(super) default_bundle: Option<String>,
     #[serde(default)]
-    pub(super) theme: Option<String>,
+    pub(super) color_scheme: Option<String>,
     #[serde(default)]
     pub(super) bindings: Option<RawBindings>,
 }

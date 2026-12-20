@@ -21,7 +21,9 @@ use std::thread;
 use std::time::Duration;
 
 use agentmux::runtime::error::RuntimeError;
-use agentmux::tui::{Theme, TuiLaunchOptions, workbench::Workbench};
+use agentmux::tui::{
+    ResolvedColorScheme, TuiLaunchOptions, workbench::Workbench,
+};
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use serde_json::{Value, json};
 
@@ -132,7 +134,7 @@ fn workbench_for(socket: PathBuf) -> Workbench {
         // list requests; the error path returns before that fan-out anyway.
         available_bundles: vec!["agentmux".to_string()],
         bindings: None,
-        theme: Theme::default(),
+        color_scheme: ResolvedColorScheme::default(),
     })
 }
 

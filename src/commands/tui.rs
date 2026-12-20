@@ -17,7 +17,7 @@ use crate::{
         paths::{RelayRuntimePaths, RuntimeRoots},
         starter::ensure_starter_configuration_layout,
         tui_session::{
-            load_ui_binding_configuration, load_ui_theme,
+            load_ui_binding_configuration, load_ui_color_scheme_name,
             resolve_tui_launch_identity,
         },
     },
@@ -95,7 +95,13 @@ pub(super) fn resolve_launch_options(
     // down again. A missing `ui.toml`, or one declaring no bindings, resolves
     // to no configuration and the embedded base stands.
     let bindings = load_ui_binding_configuration(&roots.configuration_roots)?;
-    let theme = load_ui_theme(&roots.configuration_roots)?;
+    let configured_scheme =
+        load_ui_color_scheme_name(&roots.configuration_roots)?;
+    let color_scheme = crate::tui::resolve_named_color_scheme(
+        configured_scheme.as_deref().unwrap_or("default"),
+        crate::tui::ColorDepth::from_env(),
+    )
+    .expect("configured color scheme was validated against the registry");
     let relay_paths = RelayRuntimePaths::resolve(&roots.state_root);
     Ok(crate::tui::TuiLaunchOptions {
         namespace: resolved_session.namespace,
@@ -104,7 +110,7 @@ pub(super) fn resolve_launch_options(
         look_lines: parsed.lines,
         available_bundles,
         bindings,
-        theme,
+        color_scheme,
     })
 }
 
@@ -326,25 +332,27 @@ mod tests {
     fn launch_options_default_to_the_default_theme() {
         let temporary = TempDir::new().expect("temporary");
         let options = resolve_with_ui(&temporary, None);
-        assert_eq!(options.theme.name(), "default");
+        assert_eq!(options.color_scheme.name(), "default");
     }
 
     #[test]
     fn launch_options_carry_the_configured_theme() {
         let temporary = TempDir::new().expect("temporary");
         let options =
-            resolve_with_ui(&temporary, Some("theme = \"contrast\"\n"));
-        assert_eq!(options.theme.name(), "contrast");
+            resolve_with_ui(&temporary, Some("color-scheme = \"contrast\"\n"));
+        assert_eq!(options.color_scheme.name(), "contrast");
     }
 
     #[test]
     fn launch_options_refuse_unknown_and_blank_themes() {
-        for body in ["theme = \"midnight\"\n", "theme = \"  \"\n"] {
+        for body in
+            ["color-scheme = \"midnight\"\n", "color-scheme = \"  \"\n"]
+        {
             let temporary = TempDir::new().expect("temporary");
             let roots = launch_roots(&temporary);
             write_text(&temporary.path().join("config").join("ui.toml"), body);
             let error = resolve_launch_options(&roots, &launch_arguments())
-                .expect_err("bad theme must fail launch");
+                .expect_err("bad color scheme must fail launch");
             let rendered = error.to_string();
             assert!(
                 rendered.contains("default") && rendered.contains("contrast"),
@@ -357,10 +365,10 @@ mod tests {
     fn launch_options_carry_the_launch_identity() {
         let temporary = TempDir::new().expect("temporary");
         let options =
-            resolve_with_ui(&temporary, Some("theme = \"contrast\"\n"));
+            resolve_with_ui(&temporary, Some("color-scheme = \"contrast\"\n"));
         // Session resolution is independent of theming; the point here is
         // that the same launch path carries both.
         assert_eq!(options.sender_session, "user@GLOBAL".to_string());
-        assert_eq!(options.theme.name(), "contrast");
+        assert_eq!(options.color_scheme.name(), "contrast");
     }
 }

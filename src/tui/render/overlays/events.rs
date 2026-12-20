@@ -43,7 +43,7 @@ pub(in crate::tui::render) fn render_events_overlay(
                 .borders(Borders::ALL)
                 .title("Pending Choices"),
         )
-        .highlight_style(state.theme.style(Role::Selection));
+        .highlight_style(state.color_scheme.style(Role::Selection));
     frame.render_stateful_widget(
         pending_list,
         sections[0],
