@@ -38,9 +38,9 @@
 
 ## 6. Provenance surfaces and documentation
 
-- [ ] 6.1 Report effective color scheme and binding presets with source (and shadowed configured values with paths) in `agentmux check configuration`
-- [ ] 6.2 Show effective selections, sources, and startup depth in the help overlay reference material
-- [ ] 6.3 Update usage docs (`tui.md`, maintainer configuration guide, CLI surface) for the rename, picker, consent actions, precedence, remembered file, and the deferred Save/custom-scheme non-goals; sweep README binary/scheme mentions for consistency
+- [x] 6.1 Report effective color scheme and binding presets with source (and shadowed configured values with paths) in `agentmux check configuration`
+- [x] 6.2 Show effective selections, sources, and startup depth in the help overlay reference material
+- [x] 6.3 Update usage docs (`tui.md`, maintainer configuration guide, CLI surface) for the rename, picker, consent actions, precedence, remembered file, and the deferred Save/custom-scheme non-goals; sweep README binary/scheme mentions for consistency
 
 ## 7. Validation
 

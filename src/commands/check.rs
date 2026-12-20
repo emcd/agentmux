@@ -18,8 +18,9 @@ use std::{
 use crate::{
     configuration::{
         BUNDLE_EXTENSION, BUNDLES_DIRECTORY, ConfigurationError,
-        bundle_directory_layers, effective_bundle_definitions,
-        load_ui_configuration, supplied_root_configuration_sources,
+        UiConfiguration, bundle_directory_layers,
+        effective_bundle_definitions, load_ui_configuration,
+        shipped_binding_presets, supplied_root_configuration_sources,
         ui_configuration_path, validated_ui_color_scheme,
     },
     relay::{
@@ -27,9 +28,12 @@ use crate::{
         preflight_bundle_configuration, validate_peer_aliases,
     },
     runtime::{
-        error::RuntimeError, starter::validate_supplied_configuration_layers,
+        error::RuntimeError,
+        paths::{RuntimeRoots, ui_preferences_path},
+        starter::validate_supplied_configuration_layers,
+        ui_preferences::load_remembered_ui_preferences,
     },
-    tui::unreachable_actions,
+    tui::{color_scheme_names, unreachable_actions},
 };
 
 use super::{CheckArguments, shared};
@@ -176,14 +180,17 @@ fn check_configuration(arguments: &[String]) -> Result<(), RuntimeError> {
     // the loader stays silent about a key most of its readers never consume
     // while pre-flight still judges it exactly as TUI startup would. One-shot
     // commands that only read neighboring keys are unaffected by construction.
+    let mut configured_scheme_name: Option<String> = None;
     if let Some(name) = ui_configuration
         .as_ref()
         .and_then(|configuration| configuration.color_scheme.as_deref())
     {
         let path = ui_configuration_path(&roots.configuration_roots)
             .map_err(configuration_error_to_runtime)?;
-        validated_ui_color_scheme(&path, name)
-            .map_err(configuration_error_to_runtime)?;
+        configured_scheme_name = Some(
+            validated_ui_color_scheme(&path, name)
+                .map_err(configuration_error_to_runtime)?,
+        );
     }
 
     // Reported, and deliberately not added to `findings`, which answers for the
@@ -204,6 +211,11 @@ fn check_configuration(arguments: &[String]) -> Result<(), RuntimeError> {
         ) {
             println!("binding finding: {}", finding.describe());
         }
+        report_selection_provenance(
+            &roots,
+            ui_configuration.as_ref(),
+            configured_scheme_name.as_deref(),
+        );
     }
 
     // Suppressed when a layer could not be read: enumeration returned nothing
@@ -270,6 +282,91 @@ fn check_configuration(arguments: &[String]) -> Result<(), RuntimeError> {
 /// Only artifacts a layer actually supplies are reported. Bundles are scoped to
 /// the set being validated, so a run naming one bundle reports that bundle
 /// rather than every discoverable one.
+/// Reports the effective color-scheme and binding-preset selections with
+/// their sources, naming any remembered pin that shadows the configured
+/// value. Read-only like the rest of pre-flight: the remembered file is
+/// loaded fail-soft and its faults are reported, never acted on.
+fn report_selection_provenance(
+    roots: &RuntimeRoots,
+    ui_configuration: Option<&UiConfiguration>,
+    configured_scheme_name: Option<&str>,
+) {
+    let preferences_path = ui_preferences_path(&roots.state_root);
+    let remembered = load_remembered_ui_preferences(
+        &preferences_path,
+        &color_scheme_names()
+            .into_iter()
+            .map(str::to_string)
+            .collect::<Vec<_>>(),
+        &shipped_binding_presets()
+            .iter()
+            .map(|preset| preset.name.to_string())
+            .collect::<Vec<_>>(),
+    );
+    for fault in &remembered.faults {
+        println!("remembered preferences: {fault}");
+    }
+    let ui_path_display = ui_configuration_path(&roots.configuration_roots)
+        .map_or_else(
+            |_| "no ui.toml".to_string(),
+            |path| {
+                if path.exists() {
+                    path.display().to_string()
+                } else {
+                    "no ui.toml".to_string()
+                }
+            },
+        );
+    match &remembered.color_scheme {
+        Some(pin) => println!(
+            "color-scheme: {pin} (remembered: {}; configured: {} in {})",
+            preferences_path.display(),
+            configured_scheme_name.unwrap_or("default"),
+            ui_path_display
+        ),
+        None => match configured_scheme_name {
+            Some(name) => {
+                println!(
+                    "color-scheme: {name} (configured: {ui_path_display})"
+                );
+            },
+            None => println!("color-scheme: default (built-in default)"),
+        },
+    }
+    let configured_presets = ui_configuration
+        .and_then(|configuration| configuration.bindings.as_ref())
+        .map_or_else(Vec::new, |bindings| bindings.presets.clone());
+    let display = |presets: &[String]| {
+        if presets.is_empty() {
+            "[]".to_string()
+        } else {
+            format!("[{}]", presets.join(", "))
+        }
+    };
+    match &remembered.binding_presets {
+        Some(pin) => println!(
+            "binding-presets: {} (remembered: {}; configured: {} in {})",
+            display(pin),
+            preferences_path.display(),
+            display(&configured_presets),
+            ui_path_display
+        ),
+        None => {
+            if ui_configuration
+                .is_some_and(|configuration| configuration.bindings.is_some())
+            {
+                println!(
+                    "binding-presets: {} (configured: {})",
+                    display(&configured_presets),
+                    ui_path_display
+                );
+            } else {
+                println!("binding-presets: [] (built-in default)");
+            }
+        },
+    }
+}
+
 fn report_configuration_sources(
     supplied_sources: &[(&'static str, PathBuf)],
     bundle_definitions: &BTreeMap<String, PathBuf>,

@@ -2,6 +2,7 @@ mod bundle;
 mod change_scope;
 mod check;
 mod check_bindings;
+mod check_provenance;
 mod drop;
 mod held_bundle_guard;
 mod hello_conflict_fake;

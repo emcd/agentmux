@@ -77,6 +77,17 @@ unchanged; only registry presence (and its revocation targeting) is
 skipped. The TUI, by contrast, holds a persistent claim on its session
 for the life of the run; see [tui.md](tui.md).
 
+## Pre-flight selection provenance
+
+`agentmux check configuration` reports the effective color scheme and
+binding presets with their sources. A remembered pin in
+`<state-root>/ui-preferences.toml` (written only when the operator chooses
+"Apply and Remember" in the TUI Configuration picker) wins over the
+configured `ui.toml` value and is reported as shadowing it, naming both
+paths; a corrupt or stale pin is reported as ignored while the check
+still succeeds from configuration. One-shot commands never consume
+remembered pins. See [tui.md](tui.md#configuration-picker).
+
 ## Bare `agentmux` dispatch
 
 Without a subcommand, the binary dispatches based on whether standard
