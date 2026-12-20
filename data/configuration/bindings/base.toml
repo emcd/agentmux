@@ -13,6 +13,7 @@
 [bindings.global]
 "ctrl+c" = "quit"
 "f1" = "toggle-help-overlay"
+"f6" = "open-configuration-picker"
 
 [bindings.compose-to]
 "f2" = "open-picker"
@@ -157,3 +158,15 @@
 "pgdn" = "scroll-help-page-down"
 "home" = "scroll-help-to-start"
 "end" = "scroll-help-to-end"
+
+[bindings.configuration-picker]
+"esc" = "close-configuration-picker"
+"enter" = "apply-configuration-selection"
+"shift+enter" = "apply-configuration-selection"
+"ctrl+enter" = "apply-configuration-selection"
+"f8" = "apply-and-remember-configuration-selection"
+"f9" = "reset-configuration-selection"
+"tab" = "switch-configuration-picker-mode"
+"shift+tab" = "switch-configuration-picker-mode"
+"down" = "move-next-configuration-selection"
+"up" = "move-previous-configuration-selection"

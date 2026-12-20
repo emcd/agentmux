@@ -38,6 +38,7 @@ fn dispatch_workbench() -> Workbench {
         available_bundles: vec!["agentmux".to_string()],
         bindings: None,
         color_scheme: ResolvedColorScheme::default(),
+        selection: Default::default(),
     })
 }
 
@@ -465,6 +466,7 @@ fn workbench_with_configured_newline() -> Workbench {
             }],
         }),
         color_scheme: ResolvedColorScheme::default(),
+        selection: Default::default(),
     })
 }
 

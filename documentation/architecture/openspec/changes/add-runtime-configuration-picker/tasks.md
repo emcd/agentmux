@@ -7,7 +7,7 @@
 
 ## 2. Depth, quantization, legibility, and the curated slate
 
-- [ ] 2.1 Implement the startup color-depth decision (conservative `COLORTERM`/`TERM` env resolution) stored on app state, and annotate per-scheme resolution path (authored alternate, alias, or quantized) against it
+- [x] 2.1 Implement the startup color-depth decision (conservative `COLORTERM`/`TERM` env resolution) stored on app state, and annotate per-scheme resolution path (authored alternate, alias, or quantized) against it
 - [x] 2.2 Implement quantize-then-cache resolution per (scheme, depth): named-inclusive 256 scan, VGA reference table, squared-Euclidean distance, strict-less first-seen ties; pin the 12 converged vectors as exact-output tests at every depth
 - [x] 2.3 Implement pairwise legibility floors (text/content, muted, disabled, selection, emphasis/status against scheme-determined backgrounds) evaluated on resolved reference values, with the inherited-background non-evaluation rule and the legacy-only exemption for `default`/`contrast`; pin the floor values in code with tests, including refusal of a new scheme whose muted foreground equals its surface background
 - [x] 2.4 Source official or Vim-shipped values (with per-scheme provenance and license recorded in each artifact header) for `solarized-dark`, `solarized-light`, `catppuccin-mocha`, `catppuccin-latte`, `tokyo-night`, `monokai`, `gruvbox-dark`, and `gruvbox-light`, including upstream-authored `ansi-256`/`ansi-16` alternates (for example Vim `cterm` values) where the source provides them; decide the Tokyo Night flavor from the official definitions; no hand-derived hex
@@ -16,25 +16,25 @@
 
 ## 3. Selection state, launch resolution, and remembered preferences
 
-- [ ] 3.1 Add the `ui-preferences.toml` path helper under the state root and the fail-soft per-axis remembered loader (parse, version, unknown-name drops reported, never a launch fault)
-- [ ] 3.2 Extend the launch seam to resolve configured + remembered selections per axis into launch options, keeping configured validation fail-fast even under a pin
-- [ ] 3.3 Carry configured, remembered, and session selections separately in app state with provenance computation (effective value + source + shadowed configured value), and inject the configured-baseline reloader used by Reset
-- [ ] 3.4 Add the serialized remembered-pin writer/remover: advisory lock beside the preferences file, re-read current pins under the lock, apply only the changed axis, atomic rename publish (file created on first Remember; last pin removal removes it); concurrent different-axis updates both survive and same-axis resolves last-publisher-wins per axis; applied-vs-remembered failure reporting
+- [x] 3.1 Add the `ui-preferences.toml` path helper under the state root and the fail-soft per-axis remembered loader (parse, version, unknown-name drops reported, never a launch fault)
+- [x] 3.2 Extend the launch seam to resolve configured + remembered selections per axis into launch options, keeping configured validation fail-fast even under a pin
+- [x] 3.3 Carry configured, remembered, and session selections separately in app state with provenance computation (effective value + source + shadowed configured value), and inject the configured-baseline reloader used by Reset
+- [x] 3.4 Add the serialized remembered-pin writer/remover: advisory lock beside the preferences file, re-read current pins under the lock, apply only the changed axis, atomic rename publish (file created on first Remember; last pin removal removes it); concurrent different-axis updates both survive and same-axis resolves last-publisher-wins per axis; applied-vs-remembered failure reporting
 
 ## 4. Configuration picker overlay and actions
 
-- [ ] 4.1 Add the picker actions and `configuration-picker` binding context to the vocabulary, with capability-neutral default chords (every action reachable on both classes; no sole modified-`Enter` bindings) in the embedded base table
-- [ ] 4.2 Add picker overlay state (mode, per-mode index, pre-preview snapshot) with mutual exclusion against picker/help/events overlays and no screen-mode change
-- [ ] 4.3 Implement color-scheme mode: live preview on navigation through the validated resolved cache, cancel restoring the pre-picker effective scheme and source, mode switch discarding an uncommitted preview
-- [ ] 4.4 Implement keybinding mode: option list (Configured / Base / each shipped preset) with the resulting ordered preset list displayed, enhanced-only annotation on standard terminals, and no table change on navigation
-- [ ] 4.5 Regenerate the bindings documentation and help presentation from the effective table; verify generated-docs lint passes
+- [x] 4.1 Add the picker actions and `configuration-picker` binding context to the vocabulary, with capability-neutral default chords (every action reachable on both classes; no sole modified-`Enter` bindings) in the embedded base table
+- [x] 4.2 Add picker overlay state (mode, per-mode index, pre-preview snapshot) with mutual exclusion against picker/help/events overlays and no screen-mode change
+- [x] 4.3 Implement color-scheme mode: live preview on navigation through the validated resolved cache, cancel restoring the pre-picker effective scheme and source, mode switch discarding an uncommitted preview
+- [x] 4.4 Implement keybinding mode: option list (Configured / Base / each shipped preset) with the resulting ordered preset list displayed, enhanced-only annotation on standard terminals, and no table change on navigation
+- [x] 4.5 Regenerate the bindings documentation and help presentation from the effective table; verify generated-docs lint passes
 
 ## 5. Consent actions and runtime binding reselection
 
-- [ ] 5.1 Wire Apply (session override only) and Apply and Remember (session + persist that axis's pin) for both modes, with distinct applied/remembered status reporting on write failure
-- [ ] 5.2 Wire Reset validate-before-publish: re-read the configured baseline through the injected reloader and construct+validate the axis candidate first (no memory or disk change on failure, current effective state kept and fault reported), then persist pin removal under the writer lock, then swap memory for that axis only (other axis effective state untouched); a failed pin removal after validation still applies the in-memory Reset and reports the pin remains on disk
-- [ ] 5.3 Implement binding candidate construction (selected preset rows from the launch-time catalog; operator rows and macOS primary selection unchanged), validation that at least one quit action remains reachable on each capability class, and the confirming-event-under-old-map atomic swap of dispatch/help/hints
-- [ ] 5.4 Preserve explicit-unbinding fall-through semantics end to end: remembered/session selections introduce no row-level unbinds and operator unbinds behave exactly as at launch
+- [x] 5.1 Wire Apply (session override only) and Apply and Remember (session + persist that axis's pin) for both modes, with distinct applied/remembered status reporting on write failure
+- [x] 5.2 Wire Reset validate-before-publish: re-read the configured baseline through the injected reloader and construct+validate the axis candidate first (no memory or disk change on failure, current effective state kept and fault reported), then persist pin removal under the writer lock, then swap memory for that axis only (other axis effective state untouched); a failed pin removal after validation still applies the in-memory Reset and reports the pin remains on disk
+- [x] 5.3 Implement binding candidate construction (selected preset rows from the launch-time catalog; operator rows and macOS primary selection unchanged), validation that at least one quit action remains reachable on each capability class, and the confirming-event-under-old-map atomic swap of dispatch/help/hints
+- [x] 5.4 Preserve explicit-unbinding fall-through semantics end to end: remembered/session selections introduce no row-level unbinds and operator unbinds behave exactly as at launch
 
 ## 6. Provenance surfaces and documentation
 

@@ -742,7 +742,8 @@ fn sink_action(
         },
         BindingContext::Global
         | BindingContext::EventsOverlay
-        | BindingContext::HelpOverlay => None,
+        | BindingContext::HelpOverlay
+        | BindingContext::ConfigurationPicker => None,
     }
 }
 
@@ -766,7 +767,10 @@ fn is_typing_action(action: Action) -> bool {
 /// resolution check above rather than advertising a binding that does
 /// nothing.
 const EXPECTED_BASE_BEHAVIORS: &[(&str, &[&str])] = &[
-    ("global", &["quit", "toggle-help-overlay"]),
+    (
+        "global",
+        &["quit", "toggle-help-overlay", "open-configuration-picker"],
+    ),
     (
         "compose-to",
         &[
@@ -905,6 +909,18 @@ const EXPECTED_BASE_BEHAVIORS: &[(&str, &[&str])] = &[
             "scroll-help-page-down",
             "scroll-help-to-start",
             "scroll-help-to-end",
+        ],
+    ),
+    (
+        "configuration-picker",
+        &[
+            "close-configuration-picker",
+            "apply-configuration-selection",
+            "apply-and-remember-configuration-selection",
+            "reset-configuration-selection",
+            "switch-configuration-picker-mode",
+            "move-next-configuration-selection",
+            "move-previous-configuration-selection",
         ],
     ),
 ];

@@ -715,6 +715,16 @@ impl ResolvedColorScheme {
     }
 }
 
+/// How a scheme definition resolves at a depth: alias-only, authored
+/// alternates involved, or quantization involved.
+#[must_use]
+pub fn resolution_path(
+    definition: &ColorSchemeDef,
+    depth: ColorDepth,
+) -> ResolutionPath {
+    resolve_color_scheme(definition, depth).path
+}
+
 /// The scheme a name denotes, resolved for a depth.
 #[must_use]
 pub fn resolve_named_color_scheme(

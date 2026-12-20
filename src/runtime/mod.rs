@@ -9,3 +9,4 @@ pub mod signals;
 pub mod sockets;
 pub mod starter;
 pub mod tui_session;
+pub mod ui_preferences;

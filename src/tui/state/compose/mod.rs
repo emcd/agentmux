@@ -1,8 +1,11 @@
 mod choices;
+mod configuration;
 mod editing;
 mod interaction;
 mod pickers;
 mod text_util;
+
+pub(crate) use configuration::{BindingPresetOption, display_preset_list};
 
 pub(super) use super::{
     AppState, FocusField, LookSnapshotFormat, PendingChoiceEntry,

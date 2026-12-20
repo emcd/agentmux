@@ -218,9 +218,10 @@ impl Workbench {
 
     /// The contexts a chord is resolved against right now, in precedence order:
     /// the global rows first, then the surface [`Workbench::binding_context`]
-    /// names. A chord bound globally is therefore not shadowed by whatever
-    /// surface is open over it.
-    pub fn binding_lookup_order(&self) -> [BindingContext; 2] {
+    /// names — with the Configuration picker open, the picker context and
+    /// then the screen surface beneath it. A chord bound globally is
+    /// therefore not shadowed by whatever surface is open over it.
+    pub fn binding_lookup_order(&self) -> Vec<BindingContext> {
         actions::binding_lookup_order(&self.state)
     }
 

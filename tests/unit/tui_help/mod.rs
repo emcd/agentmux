@@ -39,6 +39,7 @@ fn workbench_with(bindings: Option<BindingConfiguration>) -> Workbench {
         available_bundles: vec!["agentmux".to_string()],
         bindings,
         color_scheme: ResolvedColorScheme::default(),
+        selection: Default::default(),
     })
 }
 

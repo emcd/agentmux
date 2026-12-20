@@ -128,6 +128,7 @@ fn bundle_picker_enter_with_no_available_bundles_returns_validation_error() {
         available_bundles: Vec::new(),
         bindings: None,
         color_scheme: ResolvedColorScheme::default(),
+        selection: Default::default(),
     });
     state
         .dispatch_event(key_event(KeyCode::F(5), KeyModifiers::NONE))

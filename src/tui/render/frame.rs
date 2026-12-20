@@ -11,6 +11,7 @@ use super::super::sender_bound_bundle;
 use super::super::state::AppState;
 use super::cursor::render_active_cursor;
 use super::overlays::{
+    configuration::render_configuration_picker_overlay,
     events::render_events_overlay, help::render_help_overlay,
     picker::render_picker_overlay,
 };
@@ -22,6 +23,14 @@ pub(super) const INTERACTION_RAWW_PANE_HEIGHT: u16 = 8;
 pub(super) const INTERACTION_TARGET_HEADER_HEIGHT: u16 = 1;
 
 pub(crate) fn render(frame: &mut Frame, state: &mut AppState) {
+    // A scheme-declared root background paints the whole canvas before any
+    // widget draws; schemes without one leave the terminal background be.
+    if let Some(background) = state.color_scheme.background() {
+        let area = frame.area();
+        frame
+            .buffer_mut()
+            .set_style(area, ratatui::style::Style::default().bg(background));
+    }
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -44,6 +53,9 @@ pub(crate) fn render(frame: &mut Frame, state: &mut AppState) {
     }
     if state.events_overlay_open {
         render_events_overlay(frame, state);
+    }
+    if state.configuration_picker_open {
+        render_configuration_picker_overlay(frame, state);
     }
 }
 
@@ -201,6 +213,7 @@ mod tests {
             available_bundles: vec!["agentmux".to_string()],
             bindings: None,
             color_scheme: ResolvedColorScheme::default(),
+            selection: Default::default(),
         })
     }
 
@@ -291,6 +304,7 @@ mod theme_tests {
             available_bundles: vec!["agentmux".to_string()],
             bindings: None,
             color_scheme: scheme,
+            selection: Default::default(),
         })
     }
 

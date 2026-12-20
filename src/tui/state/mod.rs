@@ -1,7 +1,8 @@
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     io,
     path::PathBuf,
+    rc::Rc,
 };
 
 use ratatui::widgets::ListState;
@@ -22,12 +23,15 @@ mod compose;
 mod history;
 mod relay;
 
+pub(crate) use compose::{BindingPresetOption, display_preset_list};
+
 use super::actions::{
-    BindingConfiguration, CapabilityClass, EffectiveBindings,
+    BindingConfiguration, CapabilityClass, ConfiguredBinding,
+    EffectiveBindings, ShippedPresetChoice,
 };
 use super::keyboard::KeyboardEnhancement;
 use super::status::BundleStatusDisplay;
-use super::theme::ResolvedColorScheme;
+use super::theme::{ColorDepth, ResolvedColorScheme};
 
 const STATUS_HISTORY_MAXIMUM: usize = 6;
 const EVENT_HISTORY_MAXIMUM: usize = 64;
@@ -53,6 +57,158 @@ pub(crate) enum LookSnapshotFormat {
     StructuredEntriesV1,
 }
 
+/// Reloads the configured baseline (color scheme + binding group) through
+/// the validated loaders, for the Configuration picker's Reset.
+///
+/// Injected by the launch seam, which sits above both the configuration
+/// and TUI layers: the workbench itself never reads operator
+/// configuration files, so Reset's re-read crosses through this closure
+/// rather than through a reverse dependency.
+#[derive(Clone)]
+pub struct BaselineReloader(
+    pub(crate) Rc<dyn Fn() -> Result<ConfiguredBaseline, RuntimeError>>,
+);
+
+impl BaselineReloader {
+    /// Wraps a baseline-loading closure.
+    #[must_use]
+    pub fn new(
+        load: impl Fn() -> Result<ConfiguredBaseline, RuntimeError> + 'static,
+    ) -> Self {
+        Self(Rc::new(load))
+    }
+
+    /// Runs the reload.
+    ///
+    /// # Errors
+    ///
+    /// Returns the loader's fault: malformed or invalid operator
+    /// configuration.
+    pub fn load(&self) -> Result<ConfiguredBaseline, RuntimeError> {
+        (self.0)()
+    }
+}
+
+impl std::fmt::Debug for BaselineReloader {
+    fn fmt(
+        &self,
+        formatter: &mut std::fmt::Formatter<'_>,
+    ) -> std::fmt::Result {
+        formatter.write_str("BaselineReloader(..)")
+    }
+}
+
+/// One freshly validated configured baseline, as Reset consumes it.
+#[derive(Clone, Debug)]
+pub struct ConfiguredBaseline {
+    /// The configured color-scheme name, absent when `ui.toml` selects
+    /// none (the built-in default then applies).
+    pub color_scheme_name: Option<String>,
+    /// The configured binding group, absent when `ui.toml` declares none.
+    pub bindings: Option<BindingConfiguration>,
+}
+
+/// The selection inputs resolved at launch: configured snapshot,
+/// remembered pins, terminal depth, the shipped-preset catalog, and the
+/// remembered-preferences location.
+#[derive(Clone)]
+pub struct LaunchSelection {
+    /// The color scheme `ui.toml` names, validated, if any.
+    pub configured_color_scheme: Option<String>,
+    /// The remembered color-scheme pin, if the preferences file held one.
+    pub remembered_color_scheme: Option<String>,
+    /// The remembered binding-preset list, if pinned.
+    pub remembered_binding_presets: Option<Vec<String>>,
+    /// The terminal color depth decided at startup.
+    pub color_depth: ColorDepth,
+    /// Every shipped binding preset, resolved for runtime selection.
+    pub shipped_binding_presets: Vec<ShippedPresetChoice>,
+    /// Where remembered pins are persisted (state root).
+    pub ui_preferences_path: PathBuf,
+    /// The effective `ui.toml` path, for provenance display; absent when
+    /// no layer supplied one.
+    pub configured_ui_path: Option<PathBuf>,
+    /// Faults from loading remembered pins, surfaced as status entries at
+    /// construction rather than failing launch.
+    pub remembered_faults: Vec<String>,
+    /// Reloads the configured baseline for Reset; absent in tests that
+    /// never reset, where the launch snapshot stands in.
+    pub baseline_reloader: Option<BaselineReloader>,
+}
+
+impl Default for LaunchSelection {
+    fn default() -> Self {
+        Self {
+            configured_color_scheme: None,
+            remembered_color_scheme: None,
+            remembered_binding_presets: None,
+            color_depth: ColorDepth::TrueColor,
+            shipped_binding_presets: Vec::new(),
+            ui_preferences_path: PathBuf::new(),
+            configured_ui_path: None,
+            remembered_faults: Vec::new(),
+            baseline_reloader: None,
+        }
+    }
+}
+
+impl std::fmt::Debug for LaunchSelection {
+    fn fmt(
+        &self,
+        formatter: &mut std::fmt::Formatter<'_>,
+    ) -> std::fmt::Result {
+        formatter
+            .debug_struct("LaunchSelection")
+            .field("configured_color_scheme", &self.configured_color_scheme)
+            .field("remembered_color_scheme", &self.remembered_color_scheme)
+            .field(
+                "remembered_binding_presets",
+                &self.remembered_binding_presets,
+            )
+            .field("color_depth", &self.color_depth)
+            .field("shipped_binding_presets", &self.shipped_binding_presets)
+            .field("ui_preferences_path", &self.ui_preferences_path)
+            .field("baseline_reloader", &self.baseline_reloader.is_some())
+            .finish()
+    }
+}
+
+/// Where an effective selection came from, for provenance display.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SelectionSource {
+    /// Chosen in this session through the Configuration picker.
+    Session,
+    /// Remembered on this machine from an earlier explicit pin.
+    Remembered,
+    /// Declared by the effective `ui.toml`.
+    Configured,
+    /// Built-in default; nothing configured or remembered.
+    BuiltIn,
+}
+
+impl SelectionSource {
+    /// This source's display label.
+    #[must_use]
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            SelectionSource::Session => "session",
+            SelectionSource::Remembered => "remembered",
+            SelectionSource::Configured => "configured",
+            SelectionSource::BuiltIn => "built-in",
+        }
+    }
+}
+
+/// Which mode of the Configuration picker is showing.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum ConfigurationPickerMode {
+    /// Color scheme selection.
+    #[default]
+    ColorScheme,
+    /// Binding-preset selection.
+    Keybindings,
+}
+
 #[derive(Clone, Debug)]
 pub struct TuiLaunchOptions {
     pub namespace: String,
@@ -60,21 +216,22 @@ pub struct TuiLaunchOptions {
     pub relay_socket: PathBuf,
     pub look_lines: Option<u64>,
     pub available_bundles: Vec<String>,
-    /// The operator's validated binding group, absent where their `ui.toml`
-    /// declares none or does not exist.
-    ///
-    /// A launch option rather than something set afterwards, because the
-    /// effective table is built once and never changes for the life of a run.
-    /// Handing it in here is what makes it impossible to start a workbench that
-    /// silently ignored a configuration the operator wrote.
+    /// The operator's validated binding group as configured, absent where
+    /// their `ui.toml` declares none or does not exist. This is the
+    /// configured snapshot; a remembered preset pin layers over it at
+    /// construction (see [`LaunchSelection`]).
     pub bindings: Option<BindingConfiguration>,
-    /// The theme in force for the run, resolved from the `ui.toml` selection
-    /// at startup and never changed afterwards.
+    /// The color scheme in force at launch, already resolved for the
+    /// decided depth from the remembered-or-configured selection.
     ///
     /// A launch option for the same reason as the bindings: rendering reads
     /// it everywhere, and handing it in here makes an unconfigured default
     /// impossible rather than a fallback scattered across renderers.
     pub color_scheme: ResolvedColorScheme,
+    /// Selection inputs resolved at launch: configured and remembered
+    /// selections per axis, depth, shipped-preset catalog, and the
+    /// baseline reloader behind Reset.
+    pub selection: LaunchSelection,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -181,14 +338,60 @@ pub(crate) struct AppState {
     /// effective table is built from it and a bare assignment would leave the
     /// two disagreeing.
     keyboard_enhancement: KeyboardEnhancement,
-    /// What the operator configured, kept so the effective table can be rebuilt
-    /// once the probe outcome is known.
+    /// The binding configuration in force: the configured snapshot with
+    /// any remembered or session preset selection applied over its preset
+    /// tier. Operator rows are never altered by selection.
     binding_configuration: Option<BindingConfiguration>,
+    /// The configured binding snapshot as loaded (and refreshed by Reset),
+    /// kept so Reset can return to it and provenance can name it.
+    configured_bindings: Option<BindingConfiguration>,
     /// The bindings in force: what the operator configured over what ships.
     /// Dispatch resolves against this, and generated presentation reads it.
     pub bindings: EffectiveBindings,
-    /// The theme in force: every color in rendering resolves through it.
+    /// The color scheme in force: every color in rendering resolves
+    /// through it.
     pub color_scheme: ResolvedColorScheme,
+    /// The terminal color depth decided at startup.
+    pub(crate) color_depth: ColorDepth,
+    /// The color scheme `ui.toml` names, if any.
+    configured_color_scheme_name: Option<String>,
+    /// The remembered color-scheme pin loaded at launch, if any.
+    remembered_color_scheme_name: Option<String>,
+    /// The color scheme chosen in this session, if any.
+    session_color_scheme_name: Option<String>,
+    /// The remembered binding-preset pin loaded at launch, if any.
+    remembered_binding_presets: Option<Vec<String>>,
+    /// The binding presets chosen in this session, if any.
+    session_binding_presets: Option<Vec<String>>,
+    /// Why a remembered color-scheme pin could not be cleared/persisted,
+    /// kept separate from effective provenance: after a failed removal
+    /// the in-memory source is configured/built-in while the disk pin
+    /// still activates next launch.
+    color_scheme_pin_warning: Option<String>,
+    /// Why a remembered binding-presets pin could not be
+    /// cleared/persisted; see `color_scheme_pin_warning`.
+    binding_presets_pin_warning: Option<String>,
+    /// Every shipped binding preset, resolved for runtime selection.
+    shipped_binding_presets: Vec<ShippedPresetChoice>,
+    /// Where remembered pins are persisted (state root).
+    pub(crate) ui_preferences_path: PathBuf,
+    /// The effective `ui.toml` path, for provenance display.
+    pub(crate) configured_ui_path: Option<PathBuf>,
+    /// Reloads the configured baseline for Reset.
+    baseline_reloader: Option<BaselineReloader>,
+    /// Schemes resolved this run, keyed by name, so preview and apply
+    /// never re-derive a resolution.
+    resolved_scheme_cache: HashMap<String, ResolvedColorScheme>,
+    /// Whether the Configuration picker overlay is open.
+    pub configuration_picker_open: bool,
+    /// Which Configuration picker mode is showing.
+    pub(crate) configuration_picker_mode: ConfigurationPickerMode,
+    /// The picker's selected row within its mode.
+    pub(crate) configuration_picker_index: usize,
+    /// The effective scheme (and its session selection) to restore when a
+    /// color preview is cancelled, captured when the picker opened.
+    configuration_picker_snapshot:
+        Option<(ResolvedColorScheme, Option<String>)>,
     pub to_field: String,
     to_cursor_index: usize,
     pub message_field: String,
@@ -235,7 +438,32 @@ impl AppState {
             available_bundles,
             bindings,
             color_scheme,
+            selection,
         } = options;
+        let LaunchSelection {
+            configured_color_scheme,
+            remembered_color_scheme,
+            remembered_binding_presets,
+            color_depth,
+            shipped_binding_presets,
+            ui_preferences_path,
+            configured_ui_path,
+            remembered_faults,
+            baseline_reloader,
+        } = selection;
+        // The effective binding configuration starts from the configured
+        // snapshot with any remembered preset pin applied over its preset
+        // tier; operator rows are never part of the pin.
+        let effective_bindings = match &remembered_binding_presets {
+            Some(presets) => {
+                let mut effective = bindings.clone().unwrap_or_default();
+                effective.presets = presets.clone();
+                effective.preset_rows =
+                    preset_rows_for(&shipped_binding_presets, presets);
+                Some(effective)
+            },
+            None => bindings.clone(),
+        };
         let relay_stream = RelayStreamSession::new(
             relay_socket.clone(),
             namespace.clone(),
@@ -265,8 +493,26 @@ impl AppState {
             mode: ScreenMode::Communication,
             focus: FocusField::To,
             keyboard_enhancement: KeyboardEnhancement::default(),
-            binding_configuration: bindings,
+            binding_configuration: effective_bindings,
+            configured_bindings: bindings,
             color_scheme,
+            color_depth,
+            configured_color_scheme_name: configured_color_scheme,
+            remembered_color_scheme_name: remembered_color_scheme,
+            session_color_scheme_name: None,
+            remembered_binding_presets,
+            session_binding_presets: None,
+            color_scheme_pin_warning: None,
+            binding_presets_pin_warning: None,
+            shipped_binding_presets,
+            ui_preferences_path,
+            configured_ui_path,
+            baseline_reloader,
+            resolved_scheme_cache: HashMap::new(),
+            configuration_picker_open: false,
+            configuration_picker_mode: ConfigurationPickerMode::ColorScheme,
+            configuration_picker_index: 0,
+            configuration_picker_snapshot: None,
             // Replaced immediately below, once `self` exists to read the two
             // halves the table is built from.
             bindings: EffectiveBindings::default(),
@@ -309,6 +555,13 @@ impl AppState {
             to_completion: None,
             should_quit: false,
         };
+        let launched_scheme = state.color_scheme.clone();
+        state
+            .resolved_scheme_cache
+            .insert(launched_scheme.name().to_string(), launched_scheme);
+        for fault in remembered_faults {
+            state.push_status(None, fault);
+        }
         state.rebuild_bindings();
         state
     }
@@ -378,6 +631,24 @@ impl AppState {
             other => self.push_status(None, other.to_string()),
         }
     }
+}
+
+/// The rows the named presets contribute, in the order named, skipping
+/// names the catalog does not carry (remembered pins are validated at
+/// load, so a miss here is a catalog change between launches).
+pub(crate) fn preset_rows_for(
+    catalog: &[ShippedPresetChoice],
+    presets: &[String],
+) -> Vec<ConfiguredBinding> {
+    let mut rows = Vec::new();
+    for name in presets {
+        if let Some(choice) =
+            catalog.iter().find(|choice| &choice.name == name)
+        {
+            rows.extend(choice.rows.iter().cloned());
+        }
+    }
+    rows
 }
 
 fn map_relay_error(error: RelayError) -> RuntimeError {
@@ -465,6 +736,7 @@ mod tests {
                 crate::tui::ColorDepth::TrueColor,
             )
             .expect("built-in color scheme"),
+            selection: Default::default(),
         }
     }
 

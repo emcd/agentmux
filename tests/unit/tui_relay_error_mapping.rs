@@ -135,6 +135,7 @@ fn workbench_for(socket: PathBuf) -> Workbench {
         available_bundles: vec!["agentmux".to_string()],
         bindings: None,
         color_scheme: ResolvedColorScheme::default(),
+        selection: Default::default(),
     })
 }
 

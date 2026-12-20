@@ -148,6 +148,7 @@ The modified `Enter` forms are folded into the bare one they always match; see
 
 - `Ctrl+C` — Quit from anywhere
 - `F1` / `Esc` — Toggle help
+- `F6` — Open configuration picker
 - `F2` — Open picker (sessions)
 - `F3` / `Esc` — Toggle events overlay
 - `F4` — Switch Communication / Interaction
@@ -212,6 +213,13 @@ The modified `Enter` forms are folded into the bare one they always match; see
 - `Backspace` — Delete from column filter
 - `Type` — Filter focused column
 - `Enter` — Session col: insert or open look
+- `Esc` — Close configuration picker (cancel preview)
+- `Enter` — Apply selection (this session)
+- `F8` — Apply and remember selection
+- `F9` — Reset selection to configured
+- `Tab` / `Shift+Tab` — Switch color scheme / keybindings
+- `Down` — Next option
+- `Up` — Previous option
 
 #### Help Overlay
 

@@ -53,6 +53,7 @@ fn make_state() -> Workbench {
         ],
         bindings: None,
         color_scheme: ResolvedColorScheme::default(),
+        selection: Default::default(),
     })
 }
 
