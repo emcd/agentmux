@@ -3,7 +3,7 @@
 [![CI](https://github.com/emcd/agentmux/actions/workflows/qa.yml/badge.svg)](https://github.com/emcd/agentmux/actions/workflows/qa.yml)
 [![crates.io](https://img.shields.io/crates/v/agentmux.svg)](https://crates.io/crates/agentmux)
 [![docs.rs](https://docs.rs/agentmux/badge.svg)](https://docs.rs/agentmux)
-[![License](https://img.shields.io/crates/l/agentmux.svg)](https://github.com/emcd/agentmux/blob/master/LICENSE.txt)
+[![License](https://img.shields.io/crates/l/agentmux.svg)](https://github.com/emcd/agentmux/blob/master/LICENSE)
 
 📡 **Inter-agent relays with a single pane of glass** — Agentmux connects AI
 agent sessions across harnesses and gives an operator one place to manage
@@ -223,7 +223,7 @@ remain:
 
 ## License
 
-[Apache 2.0](https://github.com/emcd/agentmux/blob/master/LICENSE.txt)
+[Apache 2.0](https://github.com/emcd/agentmux/blob/master/LICENSE)
 
 ## Contributing
 
