@@ -159,7 +159,7 @@ fn piped(
 /// A numbered request round-trips through the real framing.
 #[test]
 fn request_round_trips_through_framing() {
-    let (mut pipe, _events, mut agent) = piped(
+    let (pipe, _events, mut agent) = piped(
         vec![ScriptedReply {
             method: "initialize",
             result: full_capabilities(),
@@ -176,7 +176,7 @@ fn request_round_trips_through_framing() {
 /// Agent notifications surface as events with id and params.
 #[test]
 fn permission_and_update_surface_as_events() {
-    let (mut pipe, events, mut agent) = piped(
+    let (pipe, events, mut agent) = piped(
         vec![ScriptedReply {
             method: "initialize",
             result: full_capabilities(),
@@ -218,7 +218,7 @@ fn permission_and_update_surface_as_events() {
 /// A silent agent resolves to a timeout, not a hang.
 #[test]
 fn silent_agent_times_out() {
-    let (mut pipe, _events, mut agent) = piped(vec![], vec![]);
+    let (pipe, _events, mut agent) = piped(vec![], vec![]);
     let error = pipe
         .request("initialize", json!({}), Duration::from_millis(100))
         .expect_err("silence must time out");
@@ -250,7 +250,7 @@ fn session_select_prefers_configured_then_hydrated() {
             "hyd",
         ),
     ] {
-        let (mut pipe, _events, mut agent) = piped(
+        let (pipe, _events, mut agent) = piped(
             vec![
                 ScriptedReply {
                     method: "initialize",
@@ -268,7 +268,7 @@ fn session_select_prefers_configured_then_hydrated() {
         // exercised here without spawning.
         let session_id =
             agentmux::adapter_acp::bootstrap::bootstrap_over_pipe(
-                &mut pipe,
+                &pipe,
                 std::path::Path::new("/tmp"),
                 &select,
                 Duration::from_secs(5),
@@ -284,7 +284,7 @@ fn session_select_prefers_configured_then_hydrated() {
 /// A fresh target with no ids creates a new session.
 #[test]
 fn session_select_creates_new_without_ids() {
-    let (mut pipe, _events, mut agent) = piped(
+    let (pipe, _events, mut agent) = piped(
         vec![
             ScriptedReply {
                 method: "initialize",
@@ -298,7 +298,7 @@ fn session_select_creates_new_without_ids() {
         vec![],
     );
     let session_id = agentmux::adapter_acp::bootstrap::bootstrap_over_pipe(
-        &mut pipe,
+        &pipe,
         std::path::Path::new("/tmp"),
         &SessionSelect {
             configured_session_id: None,
@@ -315,7 +315,7 @@ fn session_select_creates_new_without_ids() {
 /// A load the agent cannot honor is a permanent capability gap.
 #[test]
 fn load_without_capability_is_permanent() {
-    let (mut pipe, _events, mut agent) = piped(
+    let (pipe, _events, mut agent) = piped(
         vec![ScriptedReply {
             method: "initialize",
             result: json!({
@@ -328,7 +328,7 @@ fn load_without_capability_is_permanent() {
         vec![],
     );
     let error = agentmux::adapter_acp::bootstrap::bootstrap_over_pipe(
-        &mut pipe,
+        &pipe,
         std::path::Path::new("/tmp"),
         &SessionSelect {
             configured_session_id: Some("cfg".to_string()),
@@ -386,4 +386,48 @@ fn missing_agent_binary_is_permanent() {
 #[test]
 fn bootstrap_timeout_is_thirty_seconds() {
     assert_eq!(BOOTSTRAP_REQUEST_TIMEOUT, Duration::from_secs(30),);
+}
+
+/// A chatty-but-valid child must not park bootstrap: stderr drains
+/// from the spawn instant, so 256 KiB of pre-exec noise cannot fill
+/// the pipe and deadlock `initialize`.
+#[test]
+fn chatty_child_bootstraps_without_deadlock() {
+    use agentmux::adapter_acp::backend::AcpBackend;
+    use std::path::PathBuf;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let wrapper = dir.path().join("chatty-wrapper.py");
+    let stub = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/adapter/agent-stub.py"
+    );
+    let wrapper_text = [
+        "#!/usr/bin/env python3",
+        "import os, sys",
+        "chunk = 'x' * 65536 + '\\n'",
+        "for _ in range(4):",
+        "    sys.stderr.write(chunk)",
+        "    sys.stderr.flush()",
+        &format!("os.execvp('python3', ['python3', '{stub}'])"),
+    ]
+    .join("\n");
+    std::fs::write(&wrapper, wrapper_text).expect("wrapper writes");
+    let launch = agentmux::adapter_acp::agent::AgentLaunch {
+        command_template: format!("python3 {}", wrapper.display()),
+        working_directory: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
+        environment: vec![],
+        retry_on_text_busy: false,
+    };
+    let backend = AcpBackend::spawn(
+        "alpha".to_string(),
+        launch,
+        SessionSelect {
+            configured_session_id: None,
+            hydrated_session_id: None,
+        },
+        Duration::from_secs(15),
+    );
+    backend.bootstrap().expect("chatty child bootstraps");
+    assert_eq!(backend.session_id().as_deref(), Some("stub-session"));
+    assert!(backend.teardown());
 }

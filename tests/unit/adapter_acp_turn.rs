@@ -144,13 +144,13 @@ fn piped(
 /// entry after the evidence, never before.
 #[test]
 fn submitted_appends_prompt_path_entry() {
-    let (mut pipe, mut agent, mut buffer, mut pending) = piped(vec![json!({
+    let (pipe, mut agent, mut buffer, mut pending) = piped(vec![json!({
         "stopReason": "done",
     })]);
     let mut gate = TurnGate::new();
     let (reply, turn) = submit_turn(
         &mut gate,
-        &mut pipe,
+        &pipe,
         "sess-1",
         "hello agent",
         &mut buffer,
@@ -185,13 +185,13 @@ fn submitted_appends_prompt_path_entry() {
 /// touching the wire.
 #[test]
 fn second_submit_refuses_busy() {
-    let (mut pipe, mut agent, mut buffer, mut pending) = piped(vec![json!({
+    let (pipe, mut agent, mut buffer, mut pending) = piped(vec![json!({
         "stopReason": "done",
     })]);
     let mut gate = TurnGate::new();
     let (first, _turn) = submit_turn(
         &mut gate,
-        &mut pipe,
+        &pipe,
         "sess-1",
         "one",
         &mut buffer,
@@ -200,7 +200,7 @@ fn second_submit_refuses_busy() {
     assert_eq!(first, SubmitReply::Submitted);
     let (second, turn) = submit_turn(
         &mut gate,
-        &mut pipe,
+        &pipe,
         "sess-1",
         "two",
         &mut buffer,
@@ -216,14 +216,14 @@ fn second_submit_refuses_busy() {
 /// Releasing the gate admits the next turn.
 #[test]
 fn release_admits_next_submit() {
-    let (mut pipe, mut agent, mut buffer, mut pending) = piped(vec![
+    let (pipe, mut agent, mut buffer, mut pending) = piped(vec![
         json!({"stopReason": "done"}),
         json!({"stopReason": "done"}),
     ]);
     let mut gate = TurnGate::new();
     let (first, _turn) = submit_turn(
         &mut gate,
-        &mut pipe,
+        &pipe,
         "sess-1",
         "one",
         &mut buffer,
@@ -240,7 +240,7 @@ fn release_admits_next_submit() {
     gate.release();
     let (second, turn) = submit_turn(
         &mut gate,
-        &mut pipe,
+        &pipe,
         "sess-1",
         "two",
         &mut buffer,
@@ -271,7 +271,7 @@ impl Write for FailWrite {
 fn failed_write_resolves_unknown() {
     let (agent_to_pipe_r, agent_to_pipe_w) =
         UnixStream::pair().expect("unix stream pair");
-    let (mut pipe, _) = AgentPipe::with_io(
+    let (pipe, _) = AgentPipe::with_io(
         Box::new(FailWrite),
         Box::new(BufReader::new(agent_to_pipe_r)),
         None,
@@ -281,7 +281,7 @@ fn failed_write_resolves_unknown() {
     let mut pending = HashMap::new();
     let (reply, turn) = submit_turn(
         &mut gate,
-        &mut pipe,
+        &pipe,
         "sess-1",
         "hello",
         &mut buffer,
@@ -304,11 +304,11 @@ fn failed_write_resolves_unknown() {
 /// A turn whose agent vanishes unblocks the ticket as a disconnect.
 #[test]
 fn vanished_agent_disconnects_ticket() {
-    let (mut pipe, mut agent, mut buffer, mut pending) = piped(vec![]);
+    let (pipe, mut agent, mut buffer, mut pending) = piped(vec![]);
     let mut gate = TurnGate::new();
     let (reply, turn) = submit_turn(
         &mut gate,
-        &mut pipe,
+        &pipe,
         "sess-1",
         "hello",
         &mut buffer,

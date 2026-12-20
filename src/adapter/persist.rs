@@ -80,6 +80,35 @@ use super::binding::{CallKind, Direction};
 use super::look::base64_encode;
 
 impl Adapter<'_> {
+    /// Originates persist markers for backend-reported completed
+    /// turns (the deferred-persistence shape): correlations the
+    /// backend queues only on observed completion.
+    pub(crate) fn drain_completed_turns(&mut self) {
+        // Explicit non-completion evidence retires bookkeeping
+        // first: a dead correlation leaves both collections so it
+        // can never head-of-line block later markers.
+        for correlation in self.backend.take_dead_turns() {
+            self.acked_correlations.remove(&correlation);
+            self.completed_pending.retain(|c| c != &correlation);
+        }
+        for correlation in self.backend.take_completed_turns() {
+            if !self.completed_pending.contains(&correlation) {
+                self.completed_pending.push_back(correlation);
+            }
+        }
+        while let Some(correlation) = self.completed_pending.front() {
+            if !self.acked_correlations.contains(correlation) {
+                break;
+            }
+            let correlation = self
+                .completed_pending
+                .pop_front()
+                .expect("front checked above");
+            self.acked_correlations.remove(&correlation);
+            self.maybe_persist_turn(&correlation);
+        }
+    }
+
     pub(crate) fn maybe_persist_turn(&mut self, correlation: &str) {
         let Some(binding) = self.binding.clone() else {
             return;

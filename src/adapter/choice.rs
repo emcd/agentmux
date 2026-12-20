@@ -184,6 +184,7 @@ impl Adapter<'_> {
             return;
         }
         let mut resolver = choice.resolver;
+        let mut recorded: Option<ChoiceResolution> = None;
         if let Some(result) = envelope.get("result") {
             // Shape-valid by the admission gate: exactly one of
             // chosen or cancelled with well-typed fields.
@@ -200,10 +201,14 @@ impl Adapter<'_> {
                     .get("decided_by")
                     .and_then(Value::as_str)
                     .unwrap_or_default();
-                let _ = resolver.resolve(ChoiceResolution::Chosen {
-                    option_id: option_id.to_string(),
-                    decided_by: decided_by.to_string(),
-                });
+                recorded = Some(
+                    resolver
+                        .resolve(ChoiceResolution::Chosen {
+                            option_id: option_id.to_string(),
+                            decided_by: decided_by.to_string(),
+                        })
+                        .clone(),
+                );
             } else if let Some(cancelled) = cancelled {
                 let reason_code = cancelled
                     .get("reason_code")
@@ -213,10 +218,14 @@ impl Adapter<'_> {
                     .get("decided_by")
                     .and_then(Value::as_str)
                     .map(str::to_string);
-                let _ = resolver.resolve(ChoiceResolution::Cancelled {
-                    decided_by,
-                    reason_code: reason_code.to_string(),
-                });
+                recorded = Some(
+                    resolver
+                        .resolve(ChoiceResolution::Cancelled {
+                            decided_by,
+                            reason_code: reason_code.to_string(),
+                        })
+                        .clone(),
+                );
             }
         } else if let Some(error) = envelope.get("error") {
             let reason = error
@@ -225,7 +234,14 @@ impl Adapter<'_> {
                 .and_then(Value::as_str)
                 .unwrap_or("relay_error")
                 .to_string();
-            let _ = resolver.cancel(&reason);
+            recorded = Some(resolver.cancel(&reason).clone());
+        }
+        // The outcome is recorded above; only now may a live peer be
+        // answered (record-before-respond). The backend delivery runs
+        // on this thread before the submit ack completes, so the peer
+        // can never observe an answer ahead of its own record.
+        if let Some(resolution) = &recorded {
+            self.backend.choice_resolved(resolution);
         }
         self.choice_gate.release();
         // The turn completes with the ack its submit fixed at raise

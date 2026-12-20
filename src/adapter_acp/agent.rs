@@ -21,7 +21,7 @@ use std::{
     process::{Child, Command, Stdio},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{self, RecvTimeoutError},
     },
     thread,
@@ -32,6 +32,7 @@ use serde_json::{Value, json};
 
 /// How to launch the agent child: whitespace-split command template,
 /// target working directory, explicit environment.
+#[derive(Clone)]
 pub struct AgentLaunch {
     pub command_template: String,
     pub working_directory: PathBuf,
@@ -164,10 +165,9 @@ pub struct AgentPipe {
     pending: Arc<Mutex<HashMap<u64, mpsc::Sender<ResponseEnvelope>>>>,
     prompt_slot: PromptSlot,
     reader_ceased: Arc<AtomicBool>,
-    reader_handle: Option<thread::JoinHandle<()>>,
+    reader_handle: Mutex<Option<thread::JoinHandle<()>>>,
     shutdown_child: Arc<Mutex<Option<Child>>>,
-    stderr: Option<std::process::ChildStderr>,
-    next_id: u64,
+    next_id: AtomicU64,
 }
 
 enum ResponseEnvelope {
@@ -182,8 +182,10 @@ type PromptSlot = Arc<Mutex<Option<(u64, mpsc::Sender<PromptCompletion>)>>>;
 
 impl AgentPipe {
     /// Spawns the agent child per `launch` and starts the reader.
-    /// The child's stderr is held for the caller to drain (stdout
-    /// carries frames only); see [`AgentPipe::take_stderr`].
+    /// The child's stderr drains on its own thread from the spawn
+    /// instant (stdout carries frames only): an undrained pipe parks
+    /// a chatty child mid-bootstrap, which is exactly the failure
+    /// the drain exists to prevent.
     pub fn spawn(
         launch: &AgentLaunch,
     ) -> io::Result<(Self, mpsc::Receiver<AgentEvent>)> {
@@ -205,14 +207,14 @@ impl AgentPipe {
         let stdout = child.stdout.take().ok_or_else(|| {
             io::Error::other("agent child stdout unavailable")
         })?;
-        let stderr = child.stderr.take();
-        let (mut pipe, events) = Self::with_io(
+        if let Some(stderr) = child.stderr.take() {
+            spawn_stderr_drain(stderr);
+        }
+        Ok(Self::with_io(
             Box::new(stdin),
             Box::new(BufReader::new(stdout)),
             Some(child),
-        );
-        pipe.stderr = stderr;
-        Ok((pipe, events))
+        ))
     }
 
     /// Builds a pipe around injected IO. Tests pass a socket-backed
@@ -242,10 +244,9 @@ impl AgentPipe {
                 pending,
                 prompt_slot,
                 reader_ceased,
-                reader_handle: Some(reader_handle),
+                reader_handle: Mutex::new(Some(reader_handle)),
                 shutdown_child: Arc::new(Mutex::new(child)),
-                stderr: None,
-                next_id: 1,
+                next_id: AtomicU64::new(1),
             },
             event_rx,
         )
@@ -255,13 +256,12 @@ impl AgentPipe {
     /// agent's reply. Numeric ids start at 1 and never wrap: reaching
     /// the top fails fast as unreachable-in-practice.
     pub fn request(
-        &mut self,
+        &self,
         method: &str,
         params: Value,
         timeout: Duration,
     ) -> Result<Value, AgentRequestError> {
-        let request_id = self.next_id;
-        self.next_id = self.next_id.saturating_add(1);
+        let request_id = self.next_id.fetch_add(1, Ordering::Relaxed);
         if request_id == u64::MAX {
             return Err(AgentRequestError::Failed(
                 "agent wire id exhausted".to_string(),
@@ -324,7 +324,7 @@ impl AgentPipe {
     /// (single-flight, never queued); serialization failure is
     /// provable no-effect; a write error proves nothing either way.
     pub fn send_prompt(
-        &mut self,
+        &self,
         session_id: &str,
         prompt: &str,
     ) -> Result<PromptTicket, PromptSendError> {
@@ -334,8 +334,7 @@ impl AgentPipe {
                 return Err(PromptSendError::Busy);
             }
         }
-        let request_id = self.next_id;
-        self.next_id = self.next_id.saturating_add(1);
+        let request_id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::channel::<PromptCompletion>();
         {
             let mut slot = self.prompt_slot.lock().expect("prompt mutex");
@@ -383,13 +382,6 @@ impl AgentPipe {
         }
     }
 
-    /// Hands the child's stderr to the caller for draining. Stdout
-    /// carries frames only; stderr carries the agent's own logging.
-    /// Unread stderr can park a chatty child, so the binary drains it.
-    pub fn take_stderr(&mut self) -> Option<std::process::ChildStderr> {
-        self.stderr.take()
-    }
-
     /// Whether the reader thread has left its loop, by EOF or panic.
     /// Shared rather than derived from the join handle because the
     /// pipe moves into the driving thread while the fence observer
@@ -402,22 +394,65 @@ impl AgentPipe {
     /// Kills the child (closing stdout unblocks the reader) and joins
     /// the reader thread. With no child (injected IO) joins the
     /// reader once its side closes.
-    pub fn shutdown(&mut self) {
-        if let Some(mut child) =
-            self.shutdown_child.lock().expect("child mutex").take()
-        {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-        if let Some(handle) = self.reader_handle.take() {
-            let _ = handle.join();
+    /// Kills and reaps the child without touching the writer/reader
+    /// locks: fence authority stays reachable while a request is
+    /// parked in a blocking read (bootstrap initialize above all),
+    /// so cessation never waits on protocol timeouts.
+    pub fn terminate_child(&self) -> bool {
+        let child = self
+            .shutdown_child
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take();
+        match child {
+            Some(mut child) => {
+                let _ = child.kill();
+                child.wait().is_ok()
+            },
+            None => true,
         }
     }
+
+    /// Terminates the child and joins the reader within `bound`.
+    /// A descendant inheriting the child's stdout keeps the reader
+    /// parked past the bound: that reports false (never success on
+    /// expiry) and the caller runs its bounded sweep before
+    /// retrying — the reader then observes EOF and joins.
+    pub fn shutdown(&self) -> bool {
+        let terminated = self.terminate_child();
+        let handle = self
+            .reader_handle
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take();
+        let joined = match handle {
+            Some(handle) => join_bounded(handle, READER_JOIN_BOUND),
+            None => true,
+        };
+        terminated && joined
+    }
+}
+
+/// Bound on reader/pump joins during shutdown: past it the caller
+/// sweeps descendants (which unblocks the parked reader by closing
+/// its last writer) and retries, instead of waiting unboundedly.
+pub const READER_JOIN_BOUND: Duration = Duration::from_secs(2);
+
+/// Joins `handle` on a helper thread so the wait itself is bounded:
+/// expiry reports false and abandons the thread (process exit
+/// reclaims it); success is only ever a real join.
+pub fn join_bounded(handle: thread::JoinHandle<()>, bound: Duration) -> bool {
+    let (tx, rx) = mpsc::channel::<()>();
+    thread::spawn(move || {
+        let _ = handle.join();
+        let _ = tx.send(());
+    });
+    matches!(rx.recv_timeout(bound), Ok(()))
 }
 
 impl Drop for AgentPipe {
     fn drop(&mut self) {
-        self.shutdown();
+        let _ = self.shutdown();
     }
 }
 
@@ -461,6 +496,25 @@ fn route_prompt_reply(
     };
     let _ = sender.send(completion);
     true
+}
+
+fn spawn_stderr_drain(stderr: std::process::ChildStderr) {
+    thread::spawn(move || {
+        let mut reader = BufReader::new(stderr);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) => break,
+                Ok(_) => {},
+                Err(_) => break,
+            }
+            let trimmed = line.trim();
+            if !trimmed.is_empty() {
+                eprintln!("agentmux-adapter-acp: agent: {trimmed}");
+            }
+        }
+    });
 }
 
 fn spawn_agent_reader(

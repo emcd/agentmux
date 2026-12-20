@@ -76,7 +76,7 @@ pub struct DispatchedTurn {
 /// to this call.
 pub fn submit_turn(
     gate: &mut TurnGate,
-    pipe: &mut AgentPipe,
+    pipe: &AgentPipe,
     session_id: &str,
     prompt: &str,
     buffer: &mut Vec<ReplayEntry>,

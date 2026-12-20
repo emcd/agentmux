@@ -274,6 +274,15 @@ pub(crate) struct Adapter<'a> {
     pub(crate) selected_minor: u16,
     pub(crate) prime_anchors: HashMap<String, u64>,
     pub(crate) persist_wires: HashMap<u64, String>,
+    /// Backend-reported completed turns whose persist marker has
+    /// not yet been emitted, in report order. A marker emits only
+    /// once its correlation's submit ack has been enqueued (the
+    /// acked set below), so wire order is causal, never poll order.
+    pub(crate) completed_pending: VecDeque<String>,
+    /// Correlations whose submit ack has been enqueued while the
+    /// backend defers persistence to completion
+    /// (`persist_on_ack` false); entries retire on marker emission.
+    pub(crate) acked_correlations: std::collections::HashSet<String>,
     pub(crate) pending_looks: Vec<PendingLook>,
     /// Frames admitted but not yet handed to the writer thread, per
     /// lane in exact enqueue order: a full channel defers instead of
@@ -408,6 +417,8 @@ impl<'a> Adapter<'a> {
             selected_minor: 0,
             prime_anchors: HashMap::new(),
             persist_wires: HashMap::new(),
+            completed_pending: VecDeque::new(),
+            acked_correlations: std::collections::HashSet::new(),
             pending_looks: Vec::new(),
             deferred_data: VecDeque::new(),
             deferred_ctrl: VecDeque::new(),
@@ -477,6 +488,11 @@ impl<'a> Adapter<'a> {
             // admission order, and the gate frees (or holds, on
             // unknown) exactly when the outcome is processed.
             self.drain_submit_completion();
+            // Completion-driven persists drain only after the ack
+            // they follow: a watcher may queue a completion while
+            // the submit worker is still returning, and the marker
+            // must never precede its ack on the wire.
+            self.drain_completed_turns();
             // Deferred frames go before new input: older enqueues
             // first, control lane before data. The run loop never
             // parks inside a send, so inbound fence, cancel,

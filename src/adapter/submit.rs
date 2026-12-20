@@ -459,7 +459,28 @@ impl Adapter<'_> {
             self.turn.complete();
         }
         self.table.retire(Direction::Inbound, inbound_wire);
-        self.maybe_persist_turn(correlation);
+        // Turn markers never follow a busy refusal: a refused submit
+        // claimed no turn, so marking one invents resume state for
+        // an attempt that never ran. Every other terminal outcome
+        // (submitted, unknown, provable non-submission) keeps the
+        // marker — the adapter-owned resume record of the attempt.
+        // Backends that complete after the ack (live ACP) defer to
+        // their completion queue instead of marking at the write.
+        if outcome != OutcomeLiteral::RefusedBusy
+            && self.backend.persist_on_ack(correlation)
+        {
+            self.maybe_persist_turn(correlation);
+        } else if outcome == OutcomeLiteral::Submitted
+            && !self.backend.persist_on_ack(correlation)
+        {
+            // Deferred-persistence backend: the marker waits until
+            // the backend reports this turn complete, and then
+            // emits only behind this ack. Recording the ack here
+            // (after its frame is enqueued above) is what makes
+            // the later marker causal rather than merely ordered
+            // by poll timing.
+            self.acked_correlations.insert(correlation.to_string());
+        }
     }
 
     pub(crate) fn answer_submit(

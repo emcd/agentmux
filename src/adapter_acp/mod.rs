@@ -19,6 +19,7 @@
 //! `scripts/lint-delivery-protocol-boundary.py`.
 
 pub mod agent;
+pub mod backend;
 pub mod bootstrap;
 pub mod replay_buf;
 pub mod resolve;

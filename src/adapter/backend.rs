@@ -19,6 +19,7 @@
 //!   answers look polls for any other target synthetic-stale
 //!   immediately, never fresh and never held.
 
+use super::choice::ChoiceResolution;
 use super::submit::{OutcomeLiteral, WriteEvidence};
 
 /// One submit member's effect input: identity plus decoded bytes.
@@ -102,6 +103,48 @@ pub trait EffectBoundary {
         anchor_ms: u64,
         now_ms: u64,
     ) -> SnapshotPoll;
+
+    /// Delivers one resolved choice outcome to the backend, after
+    /// the engine has recorded it (record-before-respond): a backend
+    /// whose choice came from a live peer — an ACP agent's parked
+    /// permission request above all — answers that peer here, so the
+    /// peer observes the outcome only after the record exists.
+    /// Backends that never raise choices leave the default no-op.
+    /// Fence and teardown cancellations do not call this: they
+    /// coincide with backend teardown, which kills the peer.
+    fn choice_resolved(&self, resolution: &ChoiceResolution) {
+        let _ = resolution;
+    }
+
+    /// Whether a Submitted ack alone may originate the per-turn
+    /// persist marker. Backends whose turns complete after the ack
+    /// (live ACP: permission holds the ack, completion follows the
+    /// answer) return false and queue completed correlations via
+    /// [`Self::take_completed_turns`] instead; only genuine
+    /// completions then mark. Refused and unknown outcomes never
+    /// mark under either shape.
+    fn persist_on_ack(&self, _correlation: &str) -> bool {
+        true
+    }
+
+    /// Drains correlations of turns the backend has observed
+    /// complete since the last drain; the engine originates one
+    /// persist marker per correlation returned. Default: none
+    /// (ack-driven persistence only).
+    fn take_completed_turns(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Drains correlations whose attempts definitively cannot
+    /// complete (protocol error, disconnect, no-runtime): the
+    /// engine retires their deferred-persist bookkeeping on this
+    /// explicit evidence alone — never by inference from a later
+    /// submit's ack, which proves nothing about an earlier turn
+    /// whose completion report may merely be delayed. Default:
+    /// none (ack-driven backends hold no deferred state).
+    fn take_dead_turns(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// Maps a unit write's outcome to attempt evidence under the

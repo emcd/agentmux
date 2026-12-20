@@ -10,16 +10,20 @@ mod acp_transport;
 /// other tests\' backend children.
 pub static BACKEND_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-#[path = "unit/adapter_backend_pty.rs"]
-mod adapter_backend_pty;
-#[path = "unit/adapter_backend_tmux.rs"]
-mod adapter_backend_tmux;
 #[path = "unit/adapter_acp_agent.rs"]
 mod adapter_acp_agent;
+#[path = "unit/adapter_acp_backend.rs"]
+mod adapter_acp_backend;
 #[path = "unit/adapter_acp_resolve.rs"]
 mod adapter_acp_resolve;
 #[path = "unit/adapter_acp_turn.rs"]
 mod adapter_acp_turn;
+#[path = "unit/adapter_backend_deferred.rs"]
+mod adapter_backend_deferred;
+#[path = "unit/adapter_backend_pty.rs"]
+mod adapter_backend_pty;
+#[path = "unit/adapter_backend_tmux.rs"]
+mod adapter_backend_tmux;
 #[path = "unit/adapter_binding.rs"]
 mod adapter_binding;
 #[path = "unit/adapter_choice.rs"]

@@ -131,20 +131,11 @@ pub fn bootstrap_session(
     ),
     BootstrapError,
 > {
-    let (mut pipe, events) = AgentPipe::spawn(launch).map_err(|error| {
-        let code = match error.kind() {
-            std::io::ErrorKind::NotFound
-            | std::io::ErrorKind::PermissionDenied => CODE_SPAWN_PERMANENT,
-            _ => CODE_STARTUP_FAILED,
-        };
-        BootstrapError {
-            code: code.to_string(),
-            reason: format!("spawn agent child failed: {error}"),
-        }
-    })?;
+    let (pipe, events) =
+        AgentPipe::spawn(launch).map_err(|error| spawn_failure(&error))?;
     let working_directory = launch.working_directory.clone();
     let result =
-        bootstrap_over_pipe(&mut pipe, &working_directory, select, timeout);
+        bootstrap_over_pipe(&pipe, &working_directory, select, timeout);
     match result {
         Ok(session_id) => {
             Ok((BootstrappedSession { pipe, session_id }, events))
@@ -156,11 +147,28 @@ pub fn bootstrap_session(
     }
 }
 
+/// Maps a child spawn failure onto the bootstrap taxonomy: a
+/// failure rooted in the configured command (missing binary,
+/// denied exec) is permanent; everything else is a property of
+/// the moment and may recover on retry.
+#[must_use]
+pub fn spawn_failure(error: &std::io::Error) -> BootstrapError {
+    let code = match error.kind() {
+        std::io::ErrorKind::NotFound
+        | std::io::ErrorKind::PermissionDenied => CODE_SPAWN_PERMANENT,
+        _ => CODE_STARTUP_FAILED,
+    };
+    BootstrapError {
+        code: code.to_string(),
+        reason: format!("spawn agent child failed: {error}"),
+    }
+}
+
 /// Runs the bootstrap protocol over an already-spawned pipe: the
 /// seam tests (and any supervisor-driven flow holding a live child)
 /// use to exercise selection and gating without spawning.
 pub fn bootstrap_over_pipe(
-    pipe: &mut AgentPipe,
+    pipe: &AgentPipe,
     working_directory: &Path,
     select: &SessionSelect,
     timeout: Duration,
