@@ -429,6 +429,28 @@ mod tests {
         }
     }
 
+    /// A remembered pin never masks an invalid configured scheme: the
+    /// configured name is validated at launch whether or not a pin exists.
+    #[test]
+    fn launch_options_refuse_unknown_scheme_even_with_a_pin() {
+        let temporary = TempDir::new().expect("temporary");
+        let roots = launch_roots(&temporary);
+        write_text(
+            &temporary.path().join("config").join("ui.toml"),
+            "color-scheme = \"midnight\"\n",
+        );
+        write_text(
+            &temporary.path().join("state").join("ui-preferences.toml"),
+            "version = 1\ncolor-scheme = \"contrast\"\n",
+        );
+        let error = resolve_launch_options(&roots, &launch_arguments())
+            .expect_err("unknown configured scheme must fail despite the pin");
+        assert!(
+            error.to_string().contains("midnight"),
+            "error names the offending configured value: {error}"
+        );
+    }
+
     #[test]
     fn launch_options_carry_the_launch_identity() {
         let temporary = TempDir::new().expect("temporary");

@@ -44,6 +44,6 @@
 
 ## 7. Validation
 
-- [ ] 7.1 Run the full test suite and fix regressions, including default/contrast byte-identity including dual-channel selection and background-only surface, quantization vectors, legibility floors at all depths with legacy exemption and new-scheme collision refusal, interleaved concurrent remembered updates on different axes, picker preview/cancel, consent persistence, Reset onto invalid baseline, binding reselection, and capability-neutral picker defaults
-- [ ] 7.2 Run `openspec validate --all --strict`, clippy (including pty), formatting, and the generated-bindings lint on the final stack
-- [ ] 7.3 Self-review the cumulative diff against the delta specs (rename completeness, no `theme` key acceptance anywhere, no write-back to `ui.toml`, no fingerprint precedence) before requesting review
+- [x] 7.1 Run the full test suite and fix regressions, including default/contrast byte-identity including dual-channel selection and background-only surface, quantization vectors, legibility floors at all depths with legacy exemption and new-scheme collision refusal, interleaved concurrent remembered updates on different axes, picker preview/cancel, consent persistence, Reset onto invalid baseline, binding reselection, and capability-neutral picker defaults
+- [x] 7.2 Run `openspec validate --all --strict`, clippy (including pty), formatting, and the generated-bindings lint on the final stack
+- [x] 7.3 Self-review the cumulative diff against the delta specs (rename completeness, no `theme` key acceptance anywhere, no write-back to `ui.toml`, no fingerprint precedence) before requesting review
