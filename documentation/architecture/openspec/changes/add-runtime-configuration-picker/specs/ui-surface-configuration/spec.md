@@ -19,8 +19,9 @@ a later one.
   keys (one-shot commands, default-bundle resolution) ignore it.
 
 The vocabulary is normative: a **color scheme** is the independently
-selectable assignment of colors to semantic roles, plus its root
-background and capability class. A **theme** is a presentation bundle
+selectable assignment of colors to semantic roles, plus its optional
+root background and optional per-depth alternates. A **theme** is a
+presentation bundle
 (glyph sets, borders, assets) that names a preferred color scheme; this
 field does not select one, and no theme selection exists in this change.
 The former `theme` key is removed: it is an unknown field, diagnosed as
@@ -119,23 +120,29 @@ shadowed.
 
 The TUI SHALL ship a registry of built-in color schemes embedded in the
 binary as data artifacts parsed through the same validation discipline as
-operator configuration. A scheme SHALL declare a name, a capability class
-(`ansi-16` or `truecolor`), a root background where its class requires
-one, and exactly one color assignment for every semantic role. Values
-SHALL be canonical: a named ANSI color from the closed kebab-case set,
-or a lowercase `#rrggbb` hex string. Unknown roles, gaps, duplicates,
-non-canonical values, and a missing root background on a `truecolor`
-scheme SHALL refuse the scheme.
+operator configuration. A scheme SHALL declare a name, an optional root
+background, and exactly one color entry for every semantic role. An entry
+SHALL be either a shorthand string — a lowercase `#rrggbb` hex triplet or
+a named ANSI color from the closed kebab-case set — or a table with a
+required `rgb` hex primary and optional authored alternates: `ansi-256`
+(an index 0-255 or a named alias) and `ansi-16` (a named alias). The root
+background SHALL use the same entry grammar. Unknown roles, gaps,
+duplicates, non-canonical values, out-of-range alternates, and a missing
+root background on a scheme carrying any hex primary SHALL refuse the
+scheme.
 
-`ansi-16` schemes SHALL hold named colors only, declare no root
-background, and resolve identically at every terminal color depth, so
-the `default` scheme's resolved styles remain byte-identical to the
-pre-registry named-color literals. `truecolor` schemes SHALL resolve
-through the depth ladder (truecolor identity, nearest 256-color entry
-with indices 0-15 included in the scan, nearest of the 16 named colors
-against the fixed VGA reference table), using squared-Euclidean distance
-and strict-less first-seen tie retention in named, cube, then gray-ramp
-scan order; the pinned output vectors SHALL be covered by exact tests.
+Resolution SHALL be per entry by decided depth: an authored alternate
+for that depth wins; a named-alias primary emits that named color at
+every depth; a hex primary without an alternate resolves through the
+depth ladder (truecolor identity, nearest 256-color entry with indices
+0-15 included in the scan, nearest of the 16 named colors against the
+fixed VGA reference table), using squared-Euclidean distance and
+strict-less first-seen tie retention in named, cube, then gray-ramp scan
+order; the pinned output vectors SHALL be covered by exact tests. The
+`default` and `contrast` schemes SHALL use named-alias primaries
+throughout and declare no root background, so their resolved styles
+remain byte-identical to the pre-registry named-color literals at every
+depth.
 
 Validation SHALL include pairwise legibility floors: body and content
 text against the root background, muted and disabled text against the

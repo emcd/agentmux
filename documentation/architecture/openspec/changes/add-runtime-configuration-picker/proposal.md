@@ -26,20 +26,25 @@ that does not bake today's conflation into new surfaces.
   registry (TOML artifacts parsed by the same validation that reads
   operator configuration). Ship a curated slate sourced from official or
   Vim-shipped palette values with per-scheme provenance — never guessed
-  values: `default` and `contrast` (ANSI-native), `solarized-dark`,
+  values: `default` and `contrast` (named-alias primaries),
+  `solarized-dark`,
   `solarized-light`, `catppuccin-mocha`, `catppuccin-latte`,
   `tokyo-night`, `monokai`, `gruvbox-dark`, `gruvbox-light`.
-- Truecolor schemes are canonical opaque lowercase `#rrggbb` per role and
-  are quantized-then-cached per (scheme, depth) at load. Reduction
-  semantics converge with the LitRPG-pinned ladder: squared-Euclidean
-  distance, scan order named 0-15 (VGA reference values) then cube then
-  gray ramp, strict-less first-seen tie retention, exact-output vectors
-  pinned by test. ANSI-native schemes bypass quantization so the default
-  look remains byte-identical named-ANSI emission.
+- Every scheme entry starts from a canonical primary — an opaque
+  lowercase `#rrggbb` triplet or a named ANSI alias — optionally with
+  authored `ansi-256`/`ansi-16` alternates beside a required `rgb`
+  primary. Entries resolve per depth (authored alternate, named alias,
+  or quantized hex) and are cached per (scheme, depth) at load.
+  Reduction semantics converge with the LitRPG-pinned ladder:
+  squared-Euclidean distance, scan order named 0-15 (VGA reference
+  values) then cube then gray ramp, strict-less first-seen tie
+  retention, exact-output vectors pinned by test. Named-alias primaries
+  emit the named color at every depth, so `default`/`contrast` remain
+  byte-identical to the pre-change look with no scheme-class fork.
 - Decide terminal color depth once at startup (conservative env-based v1:
-  `COLORTERM`/`TERM`) and store it in app state. Schemes declare a
-  capability class (`ansi-16`/`truecolor`); the picker annotates it. No
-  live terminal query in this change.
+  `COLORTERM`/`TERM`) and store it in app state. The picker annotates
+  how the current depth resolves the scheme (authored alternate, alias,
+  or quantized). No live terminal query in this change.
 - Schemes declare a root background applied to the whole frame. No light
   scheme ships without one. Scheme validation is fail-closed on coverage
   and adds pairwise legibility floors (text/muted/disabled against

@@ -68,8 +68,9 @@ is rejected (change detection is not intent).
 
 ### D1. Vocabulary and the clean-break rename
 
-A **color scheme** is the role-to-color assignment plus its root
-background and capability class. A **theme** (future) is a presentation
+A **color scheme** is the role-to-color assignment plus its optional
+root background and optional per-depth alternates. A **theme** (future)
+is a presentation
 bundle that names a preferred scheme; the scheme remains independently
 selectable, so the axes compose rather than nest. The `ui.toml` key
 becomes `color-scheme`; `theme` is removed from `RawUiFile`, so an
@@ -88,25 +89,32 @@ alongside the shipped binding artifacts, each carrying provenance
 scheme module lists `(name, text)` pairs via explicit `include_str!`,
 following the shipped-presets pattern — no `include_dir!` dependency,
 deterministic order and names, and a conformance test that parses every
-artifact. Each artifact declares `name`, `class`, an optional
-`background`, and exactly one entry per `Role`.
+artifact. Each artifact declares `name`, an optional `background` entry,
+and exactly one entry per `Role`.
 
-Value grammar is closed and canonical: a named ANSI color from a fixed
-kebab-case list (`black`, `red`, …, `light-cyan`, `gray`, `dark-gray`,
-`white`), or `#rrggbb` lowercase hex, nothing else. Gap, duplicate,
-unknown role, unknown name, or non-canonical value refuses the artifact
-— at test time for shipped artifacts (our defect), never silently at
-runtime.
+Entry grammar is closed and canonical. An entry is either a shorthand
+string — a lowercase `#rrggbb` hex triplet or a named ANSI color from a
+fixed kebab-case list (`black`, `red`, …, `light-cyan`, `gray`,
+`dark-gray`, `white`) — or a table with a required `rgb` hex primary and
+optional authored alternates: `ansi-256` (an index 0-255 or a named
+alias) and `ansi-16` (a named alias). The `background` entry uses the
+same grammar. Gap, duplicate, unknown role, unknown name, non-canonical
+value, or out-of-range alternate refuses the artifact — at test time for
+shipped artifacts (our defect), never silently at runtime.
 
-### D3. Scheme classes and the preserved default
+### D3. Unified entries, no scheme classes
 
-Two classes exist. `ansi-16` schemes (`default`, `contrast`) hold named
-colors only, ignore color depth, and declare no root background, so the
-default look remains byte-identical named-ANSI emission on every
-terminal. `truecolor` schemes hold hex colors and a required hex root
-background; depth resolution quantizes them. This class split is
-load-bearing precisely because a hex-only registry would turn the default
-into truecolor emission and change the shipped look.
+There is no scheme-level class fork. Resolution is per entry by decided
+depth, in this order: an authored alternate for that depth; else the
+primary, where a named alias emits that named color at every depth and a
+hex primary resolves through the ladder (D4). `default` and `contrast`
+are all-alias schemes declaring no root background, so their resolved
+styles remain byte-identical named-ANSI emission on every terminal. A
+scheme carrying any hex primary SHALL declare a root background (D5);
+authored alternates let scheme authors pin the 256/16 renditions
+curated upstream (for example Vim `cterm` values) instead of accepting
+whatever nearest-neighbor quantization lands on, with quantization as
+the fallback only where no alternate exists.
 
 ### D4. Startup depth decision, quantize-then-cache
 
@@ -114,10 +122,11 @@ into truecolor emission and change the shipped look.
 launch seam from the environment (conservative v1): `COLORTERM` of
 `truecolor`/`24bit` → TrueColor; else `TERM` containing `256color` →
 Color256; else Color16. It is stored on `AppState`; the picker annotates
-scheme class against it but cannot change it in this change. No terminal
+the resolution path for the current depth (authored alternate, alias, or
+quantized) but cannot change depth in this change. No terminal
 query is issued — a lying environment degrades to a more capable terminal
-approximating hex schemes through the ladder, and the ANSI-native schemes
-are always safe.
+approximating hex schemes through the ladder, and alias-primary entries
+are depth-invariant and always safe.
 
 Resolution is computed once per (scheme, depth) and cached in app state:
 a resolved scheme is the full role→`Style` table plus optional root
@@ -137,8 +146,8 @@ hand-tuned per scheme.
 ### D5. Root background and legibility floors
 
 A scheme's root background is applied to the full frame buffer before
-widgets render when present; ANSI-native schemes declare none and leave
-the terminal background untouched. Light schemes do not ship without one.
+widgets render when present; schemes without one leave the terminal
+background untouched. Light schemes do not ship without one.
 
 Validation runs at load and preview entry against the resolved table for
 the current depth — the palette swapped in while deciding is already
@@ -285,10 +294,11 @@ ignore the key today.
 
 ## Risks / Trade-offs
 
-- [Environment misreports depth; a truecolor-hex scheme renders muddy or
+- [Environment misreports depth; a hex scheme renders muddy or
   ignored on a 16-color terminal misdetected as capable] → Conservative
-  env ordering (truecolor only on explicit `COLORTERM`), class annotation
-  in the picker, ANSI-native schemes always available, no query in v1.
+  env ordering (truecolor only on explicit `COLORTERM`), resolution-path
+  annotation in the picker, authored alternates where upstream provides
+  them, alias-primary schemes always available, no query in v1.
 - [Light schemes fail legibility floors at 16 colors under squared-
   Euclidean reduction] → Conformance tests require passing at every
   depth; hand-tune values or hold the scheme. Perceptual metrics are a
