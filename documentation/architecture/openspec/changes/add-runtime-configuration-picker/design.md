@@ -63,6 +63,10 @@ is rejected (change detection is not intent).
   distance metrics, alpha/RGBA compositing, multiple-preset picker
   selection (single-select v1), hot reload of `ui.toml` outside the
   picker's Reset action.
+- Extended color-name databases (X11/CSS-style or proprietary alias
+  registries). The v1 alias grammar is hex plus the closed ANSI slot
+  names only; database aliases are an additive extension seam (D2), not
+  ruled out and not built.
 
 ## Decisions
 
@@ -101,6 +105,19 @@ alias) and `ansi-16` (a named alias). The `background` entry uses the
 same grammar. Gap, duplicate, unknown role, unknown name, non-canonical
 value, or out-of-range alternate refuses the artifact — at test time for
 shipped artifacts (our defect), never silently at runtime.
+
+Alias extension seam (deferred, not built): the closed alias set in this
+change is exactly the ANSI slot names, and those names are slot
+references, not fixed triplets. A future change may widen the `rgb`
+field (and hex shorthand positions) to admit namespaced database
+aliases — for example an X11/CSS-style registry — that resolve to fixed
+triplets before quantization. Such aliases would require a namespace
+distinct from the bare ANSI slot names (the two sets collide: X11
+`cyan` is `#00ffff`, the ANSI slot is the terminal's own cyan) and a
+licensing decision per database; proprietary registries are excluded
+unless licensed. Widening `rgb` that way changes no resolution rule in
+D3/D4, which is why the seam is recorded here rather than foreclosed in
+the grammar.
 
 ### D3. Unified entries, no scheme classes
 
