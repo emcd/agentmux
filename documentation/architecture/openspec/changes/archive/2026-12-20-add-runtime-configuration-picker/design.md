@@ -117,8 +117,9 @@ selection = { fg = "#ffffff", bg = { rgb = "#0000ff", ansi-256 = 21, ansi-16 = "
 
 The scheme-level `background` is a background-channel entry only.
 Completeness is per channel: foreground-required roles (`accent`,
-`attention`, `muted`, `disabled`, `text`, `user`, `agent`, `cognition`,
-`tool`, `result`, `update`) SHALL declare `fg` and no `bg`; `surface`
+`attention`, `muted`, `disabled`, `text`, `ok`, `warning`, `danger`,
+`user`, `agent`, `cognition`, `tool`, `result`, `update`) SHALL declare
+`fg` and no `bg`; `surface`
 SHALL declare `bg` and no `fg`; `selection` SHALL declare both. Gap,
 duplicate, unknown role or channel, non-canonical value, or
 out-of-range alternate refuses the artifact — at test time for shipped
@@ -246,7 +247,7 @@ Each mode commits through the same three actions:
 
 - **Apply** — session override only. Previewed color becomes effective;
   binding candidate becomes the effective preset selection after
-  validation._picker closes.
+  validation; picker closes.
 - **Apply and Remember** — Apply, plus write that axis's pin to the
   remembered preferences file (create on first use, atomic rewrite after).
   A write failure leaves the session selection applied and reports

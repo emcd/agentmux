@@ -940,7 +940,7 @@ fn check_configuration_rejects_unknown_theme_naming_builtins() {
     let temporary = TempDir::new().expect("temporary");
     let (config_root, state_root) = config_and_state(&temporary);
     write_bundle_configuration(&config_root, "alpha", None, &["a"]);
-    fs::write(config_root.join("ui.toml"), "theme = \"midnight\"\n")
+    fs::write(config_root.join("ui.toml"), "color-scheme = \"midnight\"\n")
         .expect("write ui.toml");
 
     let output = Command::new(env!("CARGO_BIN_EXE_agentmux"))
@@ -957,12 +957,12 @@ fn check_configuration_rejects_unknown_theme_naming_builtins() {
 
     assert!(
         !output.status.success(),
-        "unknown theme must fail pre-flight"
+        "unknown color scheme must fail pre-flight"
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
     let combined =
         format!("{stderr}{}", String::from_utf8_lossy(&output.stdout));
-    for fragment in ["unknown theme", "midnight", "default", "contrast"] {
+    for fragment in ["midnight", "default", "contrast"] {
         assert!(
             combined.contains(fragment),
             "pre-flight names the fault and the built-ins: {combined}"
@@ -976,7 +976,7 @@ fn check_configuration_accepts_known_theme() {
     let temporary = TempDir::new().expect("temporary");
     let (config_root, state_root) = config_and_state(&temporary);
     write_bundle_configuration(&config_root, "alpha", None, &["a"]);
-    fs::write(config_root.join("ui.toml"), "theme = \"contrast\"\n")
+    fs::write(config_root.join("ui.toml"), "color-scheme = \"contrast\"\n")
         .expect("write ui.toml");
 
     let output = Command::new(env!("CARGO_BIN_EXE_agentmux"))

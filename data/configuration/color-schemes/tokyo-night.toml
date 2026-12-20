@@ -1,0 +1,25 @@
+# Built-in color scheme: Tokyo Night (night).
+# Provenance: Tokyo Night storm palette with the night background
+# override (folke/tokyonight.nvim, MIT); role assignments chosen from
+# that palette.
+
+name = "tokyo-night"
+background = "#1a1b26"
+
+[roles]
+accent = "#7aa2f7"
+attention = "#e0af68"
+muted = "#737aa2"
+disabled = { rgb = "#545c7e", ansi-16 = "gray" }
+text = "#c0caf5"
+surface = { bg = "#292e42" }
+selection = { fg = { rgb = "#1a1b26", ansi-16 = "white" }, bg = "#7aa2f7" }
+ok = "#9ece6a"
+warning = "#e0af68"
+danger = "#f7768e"
+user = "#9ece6a"
+agent = "#7dcfff"
+cognition = "#9d7cd8"
+tool = "#bb9af7"
+result = "#7aa2f7"
+update = "#a9b1d6"

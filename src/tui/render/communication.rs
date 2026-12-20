@@ -28,7 +28,7 @@ fn render_compose(frame: &mut Frame, area: Rect, state: &AppState) {
     let block = compose_titled_block("  Compose  ");
     let inner = block.inner(area);
     let to_style = if state.focus == super::super::state::FocusField::To {
-        state.theme.style(Role::Attention)
+        state.color_scheme.style(Role::Attention)
     } else {
         Style::default()
     };
@@ -106,7 +106,7 @@ fn build_chat_history_lines(
                         &state.recipients
                     )
                 ),
-                state.theme.style(Role::User),
+                state.color_scheme.style(Role::User),
             ),
             ChatHistoryDirection::Incoming => (
                 format!(
@@ -116,7 +116,7 @@ fn build_chat_history_lines(
                         &state.recipients
                     )
                 ),
-                state.theme.style(Role::Agent),
+                state.color_scheme.style(Role::Agent),
             ),
         };
         let label_style = label_style.add_modifier(Modifier::BOLD);

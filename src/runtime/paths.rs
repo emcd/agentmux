@@ -28,6 +28,7 @@ const TMUX_SOCKET_FILE: &str = "tmux.sock";
 const RELAY_LOCK_FILE: &str = "relay.lock";
 const RELAY_SPAWN_LOCK_FILE: &str = "relay.spawn.lock";
 const RELAY_READY_SENTINEL_FILE: &str = "relay.ready";
+const UI_PREFERENCES_FILE: &str = "ui-preferences.toml";
 const DIRECTORY_MODE_OWNER_ONLY: u32 = 0o700;
 const CREDENTIAL_FILE_MODE_OWNER_ONLY: u32 = 0o600;
 
@@ -162,6 +163,12 @@ impl RelayRuntimePaths {
             relay_ready_sentinel: state_root.join(RELAY_READY_SENTINEL_FILE),
         }
     }
+}
+
+/// Resolves the remembered UI preferences path under a state root.
+#[must_use]
+pub fn ui_preferences_path(state_root: &Path) -> PathBuf {
+    state_root.join(UI_PREFERENCES_FILE)
 }
 
 /// Resolves the tmux socket path for one bundle runtime directory.

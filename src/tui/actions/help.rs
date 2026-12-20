@@ -141,7 +141,7 @@ impl DisplaySection {
 /// reader instead wants the two compose fields adjacent, the write pane before
 /// the choice pane that replaces it, and the overlays last, since they
 /// contribute only the mode-switching rows every surface already shares.
-pub(crate) fn help_contexts() -> [BindingContext; 9] {
+pub(crate) fn help_contexts() -> [BindingContext; 10] {
     [
         BindingContext::Global,
         BindingContext::ComposeTo,
@@ -150,6 +150,7 @@ pub(crate) fn help_contexts() -> [BindingContext; 9] {
         BindingContext::InteractionChoice,
         BindingContext::PickerBundles,
         BindingContext::PickerSessions,
+        BindingContext::ConfigurationPicker,
         BindingContext::EventsOverlay,
         BindingContext::HelpOverlay,
     ]
@@ -207,6 +208,39 @@ pub fn binding_for(
     action: Action,
 ) -> Option<HelpEntry> {
     one(bindings, context, BoundAction::Fixed(action))
+}
+
+/// The presented binding for one behavior as dispatch on a surface would
+/// actually reach it: contexts are consulted in `order`, and a chord is
+/// advertised only when resolving it through that order still reaches the
+/// behavior — so a picker-local row a global chord shadows is not
+/// advertised under the shadowed chord.
+pub fn effective_binding_for(
+    bindings: &EffectiveBindings,
+    order: &[BindingContext],
+    action: Action,
+) -> Option<HelpEntry> {
+    for context in order {
+        let Some(entry) = binding_for(bindings, *context, action) else {
+            continue;
+        };
+        for source in &entry.sources {
+            if !source.shown {
+                continue;
+            }
+            for (code, modifiers) in source.pattern.denoted_keystrokes() {
+                let resolved = order.iter().find_map(|candidate| {
+                    bindings.action_for(*candidate, code, modifiers)
+                });
+                if resolved == Some(action) {
+                    let mut effective = entry.clone();
+                    effective.chords = source.chord.clone();
+                    return Some(effective);
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Every behavior this context's base rows declare, without duplicates.

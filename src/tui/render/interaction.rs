@@ -13,7 +13,7 @@ use super::super::actions::{self, Action, BindingContext};
 use super::super::state::AppState;
 use super::frame::INTERACTION_RAWW_PANE_HEIGHT;
 use super::geometry::{raww_titled_block, wrap_text};
-use crate::tui::{Role, Theme};
+use crate::tui::{ResolvedColorScheme, Role};
 
 pub(super) fn render_interaction_mode(
     frame: &mut Frame,
@@ -83,7 +83,10 @@ fn render_interaction_target_header(
     };
     let paragraph = Paragraph::new(Line::from(Span::styled(
         label,
-        state.theme.style(Role::Accent).add_modifier(Modifier::BOLD),
+        state
+            .color_scheme
+            .style(Role::Accent)
+            .add_modifier(Modifier::BOLD),
     )));
     frame.render_widget(paragraph, area);
 }
@@ -125,7 +128,10 @@ fn render_interaction_raww_pane(
         wrap_text(&write_pane_hint(state), inner.width as usize)
             .into_iter()
             .map(|line| {
-                Line::from(Span::styled(line, state.theme.style(Role::Muted)))
+                Line::from(Span::styled(
+                    line,
+                    state.color_scheme.style(Role::Muted),
+                ))
             })
             .collect()
     } else {
@@ -162,7 +168,7 @@ fn render_look_snapshot(frame: &mut Frame, area: Rect, state: &AppState) {
             let rendered = render_acp_snapshot_entries(
                 state.look_snapshot_entries.as_slice(),
                 content_width,
-                &state.theme,
+                &state.color_scheme,
             );
             if rendered.is_empty() {
                 vec![Line::from("(no snapshot captured)")]
@@ -263,7 +269,7 @@ fn render_look_choice_section(
 fn render_acp_snapshot_entries(
     entries: &[StructuredEntry],
     width: usize,
-    theme: &Theme,
+    scheme: &ResolvedColorScheme,
 ) -> Vec<Line<'static>> {
     let mut rendered = Vec::<Line<'static>>::new();
     for entry in entries {
@@ -273,7 +279,7 @@ fn render_acp_snapshot_entries(
                     &mut rendered,
                     "user",
                     Role::User,
-                    theme,
+                    scheme,
                     lines,
                     width,
                 );
@@ -283,7 +289,7 @@ fn render_acp_snapshot_entries(
                     &mut rendered,
                     "agent",
                     Role::Agent,
-                    theme,
+                    scheme,
                     lines,
                     width,
                 );
@@ -293,7 +299,7 @@ fn render_acp_snapshot_entries(
                     &mut rendered,
                     "cognition",
                     Role::Cognition,
-                    theme,
+                    scheme,
                     lines,
                     width,
                 );
@@ -311,7 +317,7 @@ fn render_acp_snapshot_entries(
                     &mut rendered,
                     &label,
                     Role::Tool,
-                    theme,
+                    scheme,
                     invocation,
                     width,
                 );
@@ -320,7 +326,7 @@ fn render_acp_snapshot_entries(
                         &mut rendered,
                         "result",
                         Role::Result,
-                        theme,
+                        scheme,
                         result,
                         width,
                     );
@@ -333,7 +339,7 @@ fn render_acp_snapshot_entries(
                     &mut rendered,
                     "update",
                     Role::Update,
-                    theme,
+                    scheme,
                     &update_lines,
                     width,
                 );
@@ -347,7 +353,7 @@ fn push_labeled_json(
     rendered: &mut Vec<Line<'static>>,
     label: &str,
     role: Role,
-    theme: &Theme,
+    scheme: &ResolvedColorScheme,
     value: &Value,
     width: usize,
 ) {
@@ -355,20 +361,20 @@ fn push_labeled_json(
         serde_json::to_string(value).unwrap_or_else(|_| "{}".to_string())
     });
     let lines = payload.lines().map(ToString::to_string).collect::<Vec<_>>();
-    push_labeled_lines(rendered, label, role, theme, lines.as_slice(), width);
+    push_labeled_lines(rendered, label, role, scheme, lines.as_slice(), width);
 }
 
 fn push_labeled_lines(
     rendered: &mut Vec<Line<'static>>,
     label: &str,
     role: Role,
-    theme: &Theme,
+    scheme: &ResolvedColorScheme,
     lines: &[String],
     width: usize,
 ) {
-    let label_style = theme.style(role).add_modifier(Modifier::BOLD);
+    let label_style = scheme.style(role).add_modifier(Modifier::BOLD);
     rendered.push(Line::from(Span::styled(format!("[{label}]"), label_style)));
-    let body_style = theme.style(Role::Text);
+    let body_style = scheme.style(Role::Text);
     let body_width = width.saturating_sub(2).max(1);
     if lines.is_empty() {
         rendered.push(Line::from(vec![
@@ -500,7 +506,7 @@ mod tests {
     use super::*;
     use ratatui::{Terminal, backend::TestBackend};
 
-    use crate::tui::Theme;
+    use crate::tui::ResolvedColorScheme;
     use crate::tui::state::{PendingChoiceEntry, TuiLaunchOptions};
 
     fn workbench() -> AppState {
@@ -513,7 +519,8 @@ mod tests {
             look_lines: None,
             available_bundles: vec!["agentmux".to_string()],
             bindings: None,
-            theme: Theme::default(),
+            color_scheme: ResolvedColorScheme::default(),
+            selection: Default::default(),
         })
     }
 

@@ -13,3 +13,4 @@ mod roots;
 mod session;
 mod tui;
 mod ui;
+mod ui_theme;

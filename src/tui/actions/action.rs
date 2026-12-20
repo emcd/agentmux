@@ -193,6 +193,18 @@ declare_action_vocabulary! {
     /// Communication mode, opened as the interaction target in Interaction mode.
     CommitPickerSession => Some("commit-picker-session"),
     DeletePickerFilterCharacter => Some("delete-picker-filter-character"),
+    OpenConfigurationPicker => Some("open-configuration-picker"),
+    CloseConfigurationPicker => Some("close-configuration-picker"),
+    MoveNextConfigurationSelection => Some("move-next-configuration-selection"),
+    MovePreviousConfigurationSelection => {
+        Some("move-previous-configuration-selection")
+    },
+    SwitchConfigurationPickerMode => Some("switch-configuration-picker-mode"),
+    ApplyConfigurationSelection => Some("apply-configuration-selection"),
+    ApplyAndRememberConfigurationSelection => {
+        Some("apply-and-remember-configuration-selection")
+    },
+    ResetConfigurationSelection => Some("reset-configuration-selection"),
     AppendPickerFilterCharacter(char) => None,
 }
 
@@ -231,6 +243,7 @@ impl Action {
             | Self::ToggleMode
             | Self::OpenPicker
             | Self::OpenBundlePicker
+            | Self::OpenConfigurationPicker
             | Self::RefreshRecipients => Some(DisplaySection::Modes),
             Self::CycleNextFocus
             | Self::CyclePreviousFocus
@@ -282,6 +295,13 @@ impl Action {
             | Self::MovePreviousPickerSelection
             | Self::CommitPickerBundle
             | Self::CommitPickerSession
+            | Self::CloseConfigurationPicker
+            | Self::MoveNextConfigurationSelection
+            | Self::MovePreviousConfigurationSelection
+            | Self::SwitchConfigurationPickerMode
+            | Self::ApplyConfigurationSelection
+            | Self::ApplyAndRememberConfigurationSelection
+            | Self::ResetConfigurationSelection
             | Self::DeletePickerFilterCharacter => {
                 Some(DisplaySection::Picker)
             },
@@ -387,6 +407,24 @@ impl Action {
             Self::CommitPickerBundle => "Bundle col: switch bundle",
             Self::CommitPickerSession => "Session col: insert or open look",
             Self::DeletePickerFilterCharacter => "Delete from column filter",
+            Self::OpenConfigurationPicker => "Open configuration picker",
+            Self::CloseConfigurationPicker => {
+                "Close configuration picker (cancel preview)"
+            },
+            Self::MoveNextConfigurationSelection => "Next option",
+            Self::MovePreviousConfigurationSelection => "Previous option",
+            Self::SwitchConfigurationPickerMode => {
+                "Switch color scheme / keybindings"
+            },
+            Self::ApplyConfigurationSelection => {
+                "Apply selection (this session)"
+            },
+            Self::ApplyAndRememberConfigurationSelection => {
+                "Apply and remember selection"
+            },
+            Self::ResetConfigurationSelection => {
+                "Reset selection to configured"
+            },
             Self::AppendPickerFilterCharacter(_) => "Filter focused column",
         }
     }
@@ -510,6 +548,28 @@ impl Action {
             },
             Self::DeletePickerFilterCharacter => {
                 state.picker_filter_backspace()
+            },
+            Self::OpenConfigurationPicker => state.open_configuration_picker(),
+            Self::CloseConfigurationPicker => {
+                state.close_configuration_picker()
+            },
+            Self::MoveNextConfigurationSelection => {
+                state.move_configuration_selection(1)
+            },
+            Self::MovePreviousConfigurationSelection => {
+                state.move_configuration_selection(-1)
+            },
+            Self::SwitchConfigurationPickerMode => {
+                state.switch_configuration_picker_mode()
+            },
+            Self::ApplyConfigurationSelection => {
+                state.apply_configuration_selection(false)
+            },
+            Self::ApplyAndRememberConfigurationSelection => {
+                state.apply_configuration_selection(true)
+            },
+            Self::ResetConfigurationSelection => {
+                state.reset_configuration_selection()
             },
             Self::AppendPickerFilterCharacter(character) => {
                 state.picker_filter_push(character)

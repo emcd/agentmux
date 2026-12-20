@@ -131,8 +131,9 @@ hex primary and optional authored alternates: `ansi-256` (an index
 0-255 or a named alias) and `ansi-16` (a named alias). The root
 background SHALL be a background-channel entry. Completeness is per
 channel: foreground-required roles (`accent`, `attention`, `muted`,
-`disabled`, `text`, `user`, `agent`, `cognition`, `tool`, `result`,
-`update`) SHALL declare `fg` and no `bg`; `surface` SHALL declare `bg`
+`disabled`, `text`, `ok`, `warning`, `danger`, `user`, `agent`,
+`cognition`, `tool`, `result`, `update`) SHALL declare `fg` and no `bg`;
+`surface` SHALL declare `bg`
 and no `fg`; `selection` SHALL declare both `fg` and `bg`. Unknown
 roles or channels, gaps, duplicates, non-canonical values,
 out-of-range alternates, and a missing root background on a scheme

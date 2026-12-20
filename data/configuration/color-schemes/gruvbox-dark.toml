@@ -1,0 +1,25 @@
+# Built-in color scheme: Gruvbox dark.
+# Provenance: Gruvbox palette table in morhetz/gruvbox colors/gruvbox.vim
+# (MIT); hex values and cterm indices from the palette table, with
+# 16-color alternates from its relative-color mapping.
+
+name = "gruvbox-dark"
+background = { rgb = "#282828", ansi-256 = 235, ansi-16 = "black" }
+
+[roles]
+accent = { rgb = "#83a598", ansi-256 = 109, ansi-16 = "light-blue" }
+attention = { rgb = "#fabd2f", ansi-256 = 214, ansi-16 = "light-yellow" }
+muted = { rgb = "#a89984", ansi-256 = 246, ansi-16 = "gray" }
+disabled = { rgb = "#928374", ansi-256 = 245, ansi-16 = "gray" }
+text = { rgb = "#ebdbb2", ansi-256 = 223, ansi-16 = "white" }
+surface = { bg = { rgb = "#3c3836", ansi-256 = 237, ansi-16 = "black" } }
+selection = { fg = { rgb = "#282828", ansi-256 = 235, ansi-16 = "white" }, bg = { rgb = "#83a598", ansi-256 = 109, ansi-16 = "light-blue" } }
+ok = { rgb = "#b8bb26", ansi-256 = 142, ansi-16 = "light-green" }
+warning = { rgb = "#fabd2f", ansi-256 = 214, ansi-16 = "light-yellow" }
+danger = { rgb = "#fb4934", ansi-256 = 167, ansi-16 = "light-red" }
+user = { rgb = "#b8bb26", ansi-256 = 142, ansi-16 = "light-green" }
+agent = { rgb = "#8ec07c", ansi-256 = 108, ansi-16 = "light-cyan" }
+cognition = { rgb = "#d3869b", ansi-256 = 175, ansi-16 = "light-magenta" }
+tool = { rgb = "#fe8019", ansi-256 = 208, ansi-16 = "light-red" }
+result = { rgb = "#83a598", ansi-256 = 109, ansi-16 = "light-blue" }
+update = { rgb = "#d5c4a1", ansi-256 = 250, ansi-16 = "gray" }

@@ -85,6 +85,7 @@ declare_binding_contexts! {
     ComposeMessage => "compose-message",
     InteractionChoice => "interaction-choice",
     InteractionWrite => "interaction-write",
+    ConfigurationPicker => "configuration-picker",
 }
 
 impl BindingContext {
@@ -116,6 +117,7 @@ impl BindingContext {
             Self::ComposeMessage => 6,
             Self::InteractionChoice => 7,
             Self::InteractionWrite => 8,
+            Self::ConfigurationPicker => 9,
         }
     }
 
@@ -137,13 +139,20 @@ impl BindingContext {
             Self::PickerBundles | Self::PickerSessions => {
                 Some(TextSink::PickerFilter)
             },
-            Self::Global | Self::EventsOverlay | Self::HelpOverlay => None,
+            Self::Global
+            | Self::EventsOverlay
+            | Self::HelpOverlay
+            | Self::ConfigurationPicker => None,
         }
     }
 }
 
-/// The contexts a chord is resolved against, in precedence order: the global
-/// rows first, then the one contextual owner.
+/// The contexts a chord is resolved against, in precedence order: global
+/// rows first, then the contextual owner. With the Configuration picker
+/// open the order has three slots — global, picker, then the screen
+/// surface beneath it — so an explicit unbinding in the picker uncovers
+/// the mode row beneath, exactly as a global unbinding uncovers the
+/// picker row.
 ///
 /// Resolution stops at the first context binding the chord to an action, which
 /// is narrower than the first that declares it: a context binding the chord to
@@ -154,7 +163,14 @@ impl BindingContext {
 /// Dispatch reads this rather than testing chords ahead of the table, so a
 /// globally bound chord keeps its action with any surface open and stays
 /// declared in exactly one place.
-pub(crate) fn binding_lookup_order(state: &AppState) -> [BindingContext; 2] {
+pub(crate) fn binding_lookup_order(state: &AppState) -> Vec<BindingContext> {
+    if state.configuration_picker_open {
+        return vec![
+            BindingContext::Global,
+            BindingContext::ConfigurationPicker,
+            underlying_binding_context(state),
+        ];
+    }
     lookup_order(binding_context(state))
 }
 
@@ -166,20 +182,38 @@ pub(crate) fn binding_lookup_order(state: &AppState) -> [BindingContext; 2] {
 /// context alone would count a chord a global row has taken as still reaching
 /// the surface's row.
 ///
-/// [`BindingContext::Global`] passed here yields itself twice, which answers
-/// exactly as consulting it once does. Left to fall out rather than special
-/// cased: the global rows are consulted first whatever the surface, and that is
-/// as true when they are the surface.
-pub(crate) const fn lookup_order(
-    context: BindingContext,
-) -> [BindingContext; 2] {
-    [BindingContext::Global, context]
+/// For the Configuration picker the static order names every screen-mode
+/// context beneath it, because the picker can open over any of them; the
+/// state-aware order in [`binding_lookup_order`] names the one actually
+/// beneath. [`BindingContext::Global`] passed here yields itself once.
+pub(crate) fn lookup_order(context: BindingContext) -> Vec<BindingContext> {
+    match context {
+        BindingContext::ConfigurationPicker => vec![
+            BindingContext::Global,
+            BindingContext::ConfigurationPicker,
+            BindingContext::ComposeTo,
+            BindingContext::ComposeMessage,
+            BindingContext::InteractionWrite,
+            BindingContext::InteractionChoice,
+        ],
+        BindingContext::Global => vec![BindingContext::Global],
+        other => vec![BindingContext::Global, other],
+    }
 }
 
 /// Resolves the contextual owner — the surface whose rows are consulted after
 /// the global ones. Never returns [`BindingContext::Global`], which is not a
 /// surface the operator can be on.
 pub(crate) fn binding_context(state: &AppState) -> BindingContext {
+    if state.configuration_picker_open {
+        return BindingContext::ConfigurationPicker;
+    }
+    underlying_binding_context(state)
+}
+
+/// The surface beneath any overlay: picker columns first, then the other
+/// overlays, then the focused mode field.
+fn underlying_binding_context(state: &AppState) -> BindingContext {
     if state.picker_open {
         return match state.picker_focus {
             PickerColumn::Bundles => BindingContext::PickerBundles,

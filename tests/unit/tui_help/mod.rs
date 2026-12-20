@@ -18,7 +18,7 @@ use crossterm::event::{KeyCode, KeyModifiers};
 
 use agentmux::tui::{
     Action, BindingConfiguration, BindingContext, ConfiguredAction,
-    ConfiguredBinding, EffectiveBindings, HelpSection, Theme,
+    ConfiguredBinding, EffectiveBindings, HelpSection, ResolvedColorScheme,
     TuiLaunchOptions, default_binding, help_bindings, interaction_choice_hint,
     interaction_write_hint, parse_chord, picker_hint,
     workbench::{Workbench, WorkbenchField},
@@ -38,7 +38,8 @@ fn workbench_with(bindings: Option<BindingConfiguration>) -> Workbench {
         look_lines: None,
         available_bundles: vec!["agentmux".to_string()],
         bindings,
-        theme: Theme::default(),
+        color_scheme: ResolvedColorScheme::default(),
+        selection: Default::default(),
     })
 }
 

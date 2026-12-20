@@ -10,6 +10,9 @@
 # `agentmux send` requires an explicit `--bundle`.
 # default-bundle = "example"
 
-# The TUI theme: a named built-in (`default`, `contrast`). Omit for the
-# default look. Unknown names fail at TUI launch and pre-flight validation.
-# theme = "default"
+# The TUI color scheme: a named built-in (`default`, `contrast`,
+# `solarized-dark`, `solarized-light`, `catppuccin-latte`,
+# `catppuccin-mocha`, `tokyo-night`, `monokai`, `gruvbox-dark`,
+# `gruvbox-light`). Omit for the default look. Unknown names fail at TUI
+# launch and pre-flight validation.
+# color-scheme = "default"

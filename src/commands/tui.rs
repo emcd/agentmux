@@ -7,19 +7,28 @@ use std::{
 };
 
 use crate::{
-    configuration::{ConfigurationRoots, load_bundle_group_memberships},
+    configuration::{
+        ConfigurationRoots, embedded_binding_preset,
+        load_bundle_group_memberships, shipped_binding_presets,
+        ui_configuration_path,
+    },
     runtime::{
         bootstrap::{
             BootstrapOptions, SpawnedRelay, bootstrap_relay,
             resolve_relay_program,
         },
         error::RuntimeError,
-        paths::{RelayRuntimePaths, RuntimeRoots},
+        paths::{RelayRuntimePaths, RuntimeRoots, ui_preferences_path},
         starter::ensure_starter_configuration_layout,
         tui_session::{
-            load_ui_binding_configuration, load_ui_theme,
+            load_ui_binding_configuration, load_ui_color_scheme_name,
             resolve_tui_launch_identity,
         },
+        ui_preferences::load_remembered_ui_preferences,
+    },
+    tui::{
+        BaselineReloader, ColorDepth, ConfiguredBaseline, LaunchSelection,
+        ShippedPresetChoice, color_scheme_names, resolve_named_color_scheme,
     },
 };
 
@@ -95,7 +104,71 @@ pub(super) fn resolve_launch_options(
     // down again. A missing `ui.toml`, or one declaring no bindings, resolves
     // to no configuration and the embedded base stands.
     let bindings = load_ui_binding_configuration(&roots.configuration_roots)?;
-    let theme = load_ui_theme(&roots.configuration_roots)?;
+    let configured_color_scheme =
+        load_ui_color_scheme_name(&roots.configuration_roots)?;
+    let color_depth = ColorDepth::from_env();
+    let shipped_binding_presets = shipped_binding_presets()
+        .iter()
+        .map(|preset| {
+            let rows = embedded_binding_preset(preset.name, preset.text)
+                .map_err(|source| {
+                    RuntimeError::io(
+                        format!("load shipped binding preset {}", preset.name),
+                        std::io::Error::other(source.to_string()),
+                    )
+                })?;
+            Ok(ShippedPresetChoice {
+                name: preset.name.to_string(),
+                rows,
+            })
+        })
+        .collect::<Result<Vec<_>, RuntimeError>>()?;
+    let preferences_path = ui_preferences_path(&roots.state_root);
+    let remembered = load_remembered_ui_preferences(
+        &preferences_path,
+        &color_scheme_names()
+            .into_iter()
+            .map(str::to_string)
+            .collect::<Vec<_>>(),
+        &shipped_binding_presets
+            .iter()
+            .map(|choice| choice.name.clone())
+            .collect::<Vec<_>>(),
+    );
+    let effective_scheme_name = remembered
+        .color_scheme
+        .clone()
+        .or_else(|| configured_color_scheme.clone())
+        .unwrap_or_else(|| "default".to_string());
+    let color_scheme =
+        resolve_named_color_scheme(&effective_scheme_name, color_depth)
+            .expect(
+                "effective color scheme was validated against the registry",
+            );
+    let baseline_configuration_roots = roots.configuration_roots.clone();
+    let baseline_reloader = BaselineReloader::new(move || {
+        Ok(ConfiguredBaseline {
+            color_scheme_name: load_ui_color_scheme_name(
+                &baseline_configuration_roots,
+            )?,
+            bindings: load_ui_binding_configuration(
+                &baseline_configuration_roots,
+            )?,
+        })
+    });
+    let selection = LaunchSelection {
+        configured_color_scheme,
+        remembered_color_scheme: remembered.color_scheme,
+        remembered_binding_presets: remembered.binding_presets,
+        color_depth,
+        shipped_binding_presets,
+        ui_preferences_path: preferences_path,
+        configured_ui_path: ui_configuration_path(&roots.configuration_roots)
+            .ok()
+            .filter(|path| path.exists()),
+        remembered_faults: remembered.faults,
+        baseline_reloader: Some(baseline_reloader),
+    };
     let relay_paths = RelayRuntimePaths::resolve(&roots.state_root);
     Ok(crate::tui::TuiLaunchOptions {
         namespace: resolved_session.namespace,
@@ -104,7 +177,8 @@ pub(super) fn resolve_launch_options(
         look_lines: parsed.lines,
         available_bundles,
         bindings,
-        theme,
+        color_scheme,
+        selection,
     })
 }
 
@@ -326,25 +400,27 @@ mod tests {
     fn launch_options_default_to_the_default_theme() {
         let temporary = TempDir::new().expect("temporary");
         let options = resolve_with_ui(&temporary, None);
-        assert_eq!(options.theme.name(), "default");
+        assert_eq!(options.color_scheme.name(), "default");
     }
 
     #[test]
     fn launch_options_carry_the_configured_theme() {
         let temporary = TempDir::new().expect("temporary");
         let options =
-            resolve_with_ui(&temporary, Some("theme = \"contrast\"\n"));
-        assert_eq!(options.theme.name(), "contrast");
+            resolve_with_ui(&temporary, Some("color-scheme = \"contrast\"\n"));
+        assert_eq!(options.color_scheme.name(), "contrast");
     }
 
     #[test]
     fn launch_options_refuse_unknown_and_blank_themes() {
-        for body in ["theme = \"midnight\"\n", "theme = \"  \"\n"] {
+        for body in
+            ["color-scheme = \"midnight\"\n", "color-scheme = \"  \"\n"]
+        {
             let temporary = TempDir::new().expect("temporary");
             let roots = launch_roots(&temporary);
             write_text(&temporary.path().join("config").join("ui.toml"), body);
             let error = resolve_launch_options(&roots, &launch_arguments())
-                .expect_err("bad theme must fail launch");
+                .expect_err("bad color scheme must fail launch");
             let rendered = error.to_string();
             assert!(
                 rendered.contains("default") && rendered.contains("contrast"),
@@ -353,14 +429,36 @@ mod tests {
         }
     }
 
+    /// A remembered pin never masks an invalid configured scheme: the
+    /// configured name is validated at launch whether or not a pin exists.
+    #[test]
+    fn launch_options_refuse_unknown_scheme_even_with_a_pin() {
+        let temporary = TempDir::new().expect("temporary");
+        let roots = launch_roots(&temporary);
+        write_text(
+            &temporary.path().join("config").join("ui.toml"),
+            "color-scheme = \"midnight\"\n",
+        );
+        write_text(
+            &temporary.path().join("state").join("ui-preferences.toml"),
+            "version = 1\ncolor-scheme = \"contrast\"\n",
+        );
+        let error = resolve_launch_options(&roots, &launch_arguments())
+            .expect_err("unknown configured scheme must fail despite the pin");
+        assert!(
+            error.to_string().contains("midnight"),
+            "error names the offending configured value: {error}"
+        );
+    }
+
     #[test]
     fn launch_options_carry_the_launch_identity() {
         let temporary = TempDir::new().expect("temporary");
         let options =
-            resolve_with_ui(&temporary, Some("theme = \"contrast\"\n"));
+            resolve_with_ui(&temporary, Some("color-scheme = \"contrast\"\n"));
         // Session resolution is independent of theming; the point here is
         // that the same launch path carries both.
         assert_eq!(options.sender_session, "user@GLOBAL".to_string());
-        assert_eq!(options.theme.name(), "contrast");
+        assert_eq!(options.color_scheme.name(), "contrast");
     }
 }

@@ -1,0 +1,25 @@
+# Built-in color scheme: Catppuccin Latte.
+# Provenance: Catppuccin palette v1.8.0 (catppuccin/palette, MIT), latte
+# flavor hex values; role assignments chosen from the flavor palette,
+# with authored alternates where quantization failed legibility floors.
+
+name = "catppuccin-latte"
+background = { rgb = "#eff1f5", ansi-256 = 255, ansi-16 = "white" }
+
+[roles]
+accent = "#8839ef"
+attention = { rgb = "#e64553", ansi-256 = 167, ansi-16 = "red" }
+muted = { rgb = "#6c6f85", ansi-256 = 60 }
+disabled = "#5c5f77"
+text = "#4c4f69"
+surface = { bg = "#ccd0da" }
+selection = { fg = { rgb = "#eff1f5", ansi-256 = 255, ansi-16 = "white" }, bg = { rgb = "#8839ef", ansi-256 = 54, ansi-16 = "magenta" } }
+ok = { rgb = "#179299", ansi-16 = "blue" }
+warning = { rgb = "#e64553", ansi-256 = 167, ansi-16 = "red" }
+danger = "#d20f39"
+user = { rgb = "#179299", ansi-16 = "blue" }
+agent = "#1e66f5"
+cognition = "#8839ef"
+tool = "#8839ef"
+result = "#1e66f5"
+update = "#5c5f77"

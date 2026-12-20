@@ -148,6 +148,7 @@ The modified `Enter` forms are folded into the bare one they always match; see
 
 - `Ctrl+C` — Quit from anywhere
 - `F1` / `Esc` — Toggle help
+- `F6` — Open configuration picker
 - `F2` — Open picker (sessions)
 - `F3` / `Esc` — Toggle events overlay
 - `F4` — Switch Communication / Interaction
@@ -212,6 +213,13 @@ The modified `Enter` forms are folded into the bare one they always match; see
 - `Backspace` — Delete from column filter
 - `Type` — Filter focused column
 - `Enter` — Session col: insert or open look
+- `Esc` — Close configuration picker (cancel preview)
+- `Enter` — Apply selection (this session)
+- `F8` — Apply and remember selection
+- `F9` — Reset selection to configured
+- `Tab` / `Shift+Tab` — Switch color scheme / keybindings
+- `Down` — Next option
+- `Up` — Previous option
 
 #### Help Overlay
 
@@ -360,7 +368,7 @@ from inside a running TUI.
 `F1` opens the same list on screen, laid out in three columns: two of bindings
 and one of reference material, led by the keyboard-capability report.
 
-The whole overlay needs a 48-row terminal to render at once, which is taller
+The whole overlay needs a 58-row terminal to render at once, which is taller
 than most windows open at, so each column is a window onto its content and the
 `Help Overlay` chords above move it. Nothing is dropped at a smaller size — it
 is off screen rather than missing.
@@ -410,23 +418,32 @@ facts a binding row cannot carry:
 ## Theming
 
 Colors are named roles, not literals: every colored element asks the active
-theme what its role looks like. Call sites never name a terminal color, so a
-theme re-skins the whole surface without touching rendering code.
+color scheme what its role looks like. Call sites never name a terminal
+color, so a scheme re-skins the whole surface without touching rendering
+code.
 
 ```toml
-# ui.toml — omit for the default theme.
-theme = "contrast"
+# ui.toml — omit for the default scheme.
+color-scheme = "contrast"
 ```
 
-Two built-in themes ship. `default` is the long-standing look, unchanged.
-`contrast` brightens the accents for separation on sixteen-color terminals.
-An unknown name fails at TUI launch and at `agentmux check configuration`
-with the built-ins listed, as does a blank value — absence is spelled by
-omitting the key. (A non-string value never reaches that check: TOML typing
-rejects it first as malformed `ui.toml`, consistent with every other key.)
-Custom palettes are not supported: a theme is a named, complete role
-assignment built into the binary, so a new theme cannot leave a role
-unstyled.
+Built-in color schemes ship: `default` (the long-standing look,
+byte-identical to before theming existed), `contrast` (brighter accents
+for separation on sixteen-color terminals), `solarized-dark`,
+`solarized-light`, `catppuccin-latte`, `catppuccin-mocha`, `tokyo-night`,
+`monokai`, `gruvbox-dark`, and `gruvbox-light`. An unknown name fails at
+TUI launch and at `agentmux check configuration` with the built-ins
+listed, as does a blank value — absence is spelled by omitting the key.
+(A non-string value never reaches that check: TOML typing rejects it
+first as malformed `ui.toml`, consistent with every other key.) Custom
+palette files are not supported in this release: a scheme is a named,
+complete role assignment built into the binary, so a scheme cannot leave
+a role unstyled. Hex-based schemes declare a root background and are
+quantized to the terminal's starting depth (decided from `COLORTERM` /
+`TERM` at launch), with authored 256-color and 16-color alternates where
+the source palette provides them. Switch schemes live with the
+[Configuration picker](#configuration-picker) (`F6`) instead of editing
+this file and restarting.
 
 | Role | What wears it |
 |---|---|
@@ -442,10 +459,49 @@ unstyled.
 The rows above are the shared vocabulary: presentation-agnostic names a
 future web client can adopt without sharing any code with the TUI's
 rendering. The row below is TUI-local — snapshot content labels with no
-cross-client promise — kept in the same enum so every theme still defines
-every role or fails to compile:
+cross-client promise — kept in the same enum so every scheme still defines
+every role or fails validation:
 
 | `user` / `agent` / `cognition` / `tool` / `result` / `update` | Snapshot content labels by author kind |
+
+## Configuration picker
+
+`F6` opens one Configuration overlay with two modes — **Color scheme**
+and **Keybindings** (binding presets) — switched with `Tab`. The header
+shows the effective selection and where it came from (this session,
+remembered on this machine, `ui.toml`, or the built-in default), plus the
+configured value it may be shadowing. In color-scheme mode, moving the
+selection previews the scheme live across the whole surface; `Esc`
+cancels and restores what was in force before the picker opened. In
+keybinding mode, moving only displays the resulting preset list —
+nothing is applied until you confirm.
+
+Each mode offers the same three commitments (chords are shown in the
+picker footer and in help):
+
+- **Apply** (`Enter`) — change the selection for this TUI session only.
+  Nothing is written anywhere; a restart returns to the remembered or
+  configured value.
+- **Apply and Remember** (`F8`) — additionally pin the selection in
+  `<state-root>/ui-preferences.toml`, a machine-written file created on
+  first use. The pin wins over `ui.toml` at the next launch until you
+  reset it.
+- **Reset** (`F9`) — clear the session selection and the pin for that
+  axis only, and return to the configured baseline re-read from
+  `ui.toml` (or the built-in default when unconfigured). If `ui.toml`
+  currently fails validation, Reset changes nothing and reports the
+  fault.
+
+Precedence is session > remembered > configured > built-in.
+`ui.toml` itself is never written by the picker — pins live in the state
+root so the operator's file stays portable and hand-editable. A corrupt
+or stale remembered pin is ignored at launch (configured wins) with a
+status note, while an invalid `ui.toml` still fails launch and
+`agentmux check configuration` even when a pin exists;
+`agentmux check configuration` reports the effective selections and
+their sources. Keybinding options are the configured preset list, the
+embedded base with no presets, and each shipped preset singly; your own
+`[bindings]` rows always stay in force above presets.
 
 ## The Picker
 

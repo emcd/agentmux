@@ -19,7 +19,8 @@ use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use agentmux::runtime::error::RuntimeError;
 use agentmux::tui::{
     Action, BindingConfiguration, BindingContext, ConfiguredAction,
-    ConfiguredBinding, Theme, TuiLaunchOptions, default_binding, parse_chord,
+    ConfiguredBinding, ResolvedColorScheme, TuiLaunchOptions, default_binding,
+    parse_chord,
     workbench::{
         Workbench, WorkbenchField, WorkbenchMode, WorkbenchPickerColumn,
     },
@@ -36,7 +37,8 @@ fn dispatch_workbench() -> Workbench {
         look_lines: None,
         available_bundles: vec!["agentmux".to_string()],
         bindings: None,
-        theme: Theme::default(),
+        color_scheme: ResolvedColorScheme::default(),
+        selection: Default::default(),
     })
 }
 
@@ -463,7 +465,8 @@ fn workbench_with_configured_newline() -> Workbench {
                 standard: Some(inserts),
             }],
         }),
-        theme: Theme::default(),
+        color_scheme: ResolvedColorScheme::default(),
+        selection: Default::default(),
     })
 }
 

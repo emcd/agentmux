@@ -1,0 +1,26 @@
+# Built-in color scheme: brighter accents on the same 16 slots.
+#
+# Provenance: converted from the pre-registry inline literals in
+# src/tui/theme.rs in add-runtime-configuration-picker; every value is the
+# named ANSI slot the v1 contrast theme emitted, so resolution is
+# byte-identical at every depth. No root background, as before.
+
+name = "contrast"
+
+[roles]
+accent = "light-cyan"
+attention = "light-yellow"
+muted = "gray"
+disabled = "dark-gray"
+text = "white"
+surface = { bg = "black" }
+selection = { fg = "black", bg = "light-blue" }
+ok = "light-green"
+warning = "light-yellow"
+danger = "light-red"
+user = "light-green"
+agent = "light-cyan"
+cognition = "light-yellow"
+tool = "light-magenta"
+result = "light-blue"
+update = "white"

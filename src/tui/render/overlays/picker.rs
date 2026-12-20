@@ -14,7 +14,7 @@ use super::super::super::status::{
     format_recipient_picker_label, format_startup_failure_lines,
 };
 use super::super::geometry::centered_rect;
-use crate::tui::{Role, Theme};
+use crate::tui::{ResolvedColorScheme, Role};
 
 /// Cap on per-session startup failure detail lines rendered beneath the bundle
 /// status header. The header's `startup_failure_count` still carries the true
@@ -39,7 +39,7 @@ pub(in crate::tui::render) fn render_picker_overlay(
     frame.render_widget(block, popup);
 
     let status_lines =
-        bundle_status_lines(state.bundle_status.as_ref(), &state.theme);
+        bundle_status_lines(state.bundle_status.as_ref(), &state.color_scheme);
     let status_height = u16::try_from(status_lines.len()).unwrap_or(1).max(1);
     // The hint is laid out before the vertical split so its row count can size
     // its own section: generated wording needs more than the single row the
@@ -91,7 +91,7 @@ fn render_bundle_column(
     state: &mut AppState,
 ) {
     let focused = state.picker_focus == PickerColumn::Bundles;
-    let block = column_block("Bundles", focused, &state.theme);
+    let block = column_block("Bundles", focused, &state.color_scheme);
     let items = if state.available_bundles.is_empty() {
         vec![ListItem::new("(no bundles configured)")]
     } else {
@@ -108,7 +108,7 @@ fn render_bundle_column(
                 };
                 let style = if is_active {
                     state
-                        .theme
+                        .color_scheme
                         .style(Role::Accent)
                         .add_modifier(Modifier::BOLD)
                 } else {
@@ -120,7 +120,7 @@ fn render_bundle_column(
     };
     let list = List::new(items)
         .block(block)
-        .highlight_style(column_highlight_style(focused, &state.theme));
+        .highlight_style(column_highlight_style(focused, &state.color_scheme));
     frame.render_stateful_widget(list, area, &mut state.picker_bundle_state);
 }
 
@@ -130,7 +130,7 @@ fn render_session_column(
     state: &mut AppState,
 ) {
     let focused = state.picker_focus == PickerColumn::Sessions;
-    let block = column_block("Sessions", focused, &state.theme);
+    let block = column_block("Sessions", focused, &state.color_scheme);
     let items = if state.recipients.is_empty() {
         vec![ListItem::new("(no recipients)")]
     } else {
@@ -148,33 +148,43 @@ fn render_session_column(
                 );
                 ListItem::new(Line::from(Span::styled(
                     label,
-                    recipient_readiness_style(readiness, &state.theme),
+                    recipient_readiness_style(readiness, &state.color_scheme),
                 )))
             })
             .collect::<Vec<_>>()
     };
     let list = List::new(items)
         .block(block)
-        .highlight_style(column_highlight_style(focused, &state.theme));
+        .highlight_style(column_highlight_style(focused, &state.color_scheme));
     frame.render_stateful_widget(list, area, &mut state.picker_session_state);
 }
 
-fn column_block(title: &str, focused: bool, theme: &Theme) -> Block<'static> {
+fn column_block(
+    title: &str,
+    focused: bool,
+    scheme: &ResolvedColorScheme,
+) -> Block<'static> {
     let (marker, style) = if focused {
-        ("▶ ", theme.style(Role::Accent).add_modifier(Modifier::BOLD))
+        (
+            "▶ ",
+            scheme.style(Role::Accent).add_modifier(Modifier::BOLD),
+        )
     } else {
-        ("  ", theme.style(Role::Muted))
+        ("  ", scheme.style(Role::Muted))
     };
     Block::default()
         .borders(Borders::ALL)
         .title(Span::styled(format!("{marker}{title}"), style))
 }
 
-fn column_highlight_style(focused: bool, theme: &Theme) -> Style {
+fn column_highlight_style(
+    focused: bool,
+    scheme: &ResolvedColorScheme,
+) -> Style {
     if focused {
-        theme.style(Role::Selection)
+        scheme.style(Role::Selection)
     } else {
-        theme.style(Role::Surface)
+        scheme.style(Role::Surface)
     }
 }
 
@@ -186,10 +196,10 @@ fn picker_filter_line(state: &AppState) -> Line<'static> {
     Line::from(vec![
         Span::styled(
             format!("filter ({scope}): "),
-            state.theme.style(Role::Attention),
+            state.color_scheme.style(Role::Attention),
         ),
         Span::raw(state.picker_filter.clone()),
-        Span::styled("▌", state.theme.style(Role::Attention)),
+        Span::styled("▌", state.color_scheme.style(Role::Attention)),
     ])
 }
 
@@ -243,7 +253,7 @@ fn picker_hint_lines(state: &AppState, width: u16) -> Vec<Line<'static>> {
             spans.push(Span::raw(HINT_GAP));
             used += HINT_GAP.len();
         }
-        spans.push(picker_hint_key(&chord, &state.theme));
+        spans.push(picker_hint_key(&chord, &state.color_scheme));
         spans.push(Span::raw(text));
         used += cost;
     }
@@ -253,21 +263,24 @@ fn picker_hint_lines(state: &AppState, width: u16) -> Vec<Line<'static>> {
     lines
 }
 
-fn picker_hint_key(label: &str, theme: &Theme) -> Span<'static> {
+fn picker_hint_key(
+    label: &str,
+    scheme: &ResolvedColorScheme,
+) -> Span<'static> {
     Span::styled(
         label.to_string(),
-        theme.style(Role::Attention).add_modifier(Modifier::BOLD),
+        scheme.style(Role::Attention).add_modifier(Modifier::BOLD),
     )
 }
 
 fn recipient_readiness_style(
     readiness: RecipientReadiness,
-    theme: &Theme,
+    scheme: &ResolvedColorScheme,
 ) -> Style {
     match readiness {
         RecipientReadiness::Ready => Style::default(),
         RecipientReadiness::NotReady => {
-            theme.style(Role::Muted).add_modifier(Modifier::DIM)
+            scheme.style(Role::Muted).add_modifier(Modifier::DIM)
         },
     }
 }
@@ -279,17 +292,17 @@ fn recipient_readiness_style(
 /// on the generic error path.
 fn bundle_status_lines(
     status: Option<&BundleStatusDisplay>,
-    theme: &Theme,
+    scheme: &ResolvedColorScheme,
 ) -> Vec<Line<'static>> {
     let Some(status) = status else {
         return vec![Line::from(Span::styled(
             "(bundle status pending list refresh)",
-            theme.style(Role::Muted),
+            scheme.style(Role::Muted),
         ))];
     };
     let mut lines = vec![Line::from(Span::styled(
         format_bundle_status_line(status),
-        bundle_status_severity_style(bundle_status_severity(status), theme),
+        bundle_status_severity_style(bundle_status_severity(status), scheme),
     ))];
     for failure in format_startup_failure_lines(status)
         .into_iter()
@@ -297,7 +310,7 @@ fn bundle_status_lines(
     {
         lines.push(Line::from(Span::styled(
             failure,
-            theme.style(Role::Danger).add_modifier(Modifier::BOLD),
+            scheme.style(Role::Danger).add_modifier(Modifier::BOLD),
         )));
     }
     lines
@@ -305,15 +318,15 @@ fn bundle_status_lines(
 
 fn bundle_status_severity_style(
     severity: BundleStatusSeverity,
-    theme: &Theme,
+    scheme: &ResolvedColorScheme,
 ) -> Style {
     match severity {
-        BundleStatusSeverity::Healthy => theme.style(Role::Ok),
-        BundleStatusSeverity::Degraded => theme.style(Role::Warning),
+        BundleStatusSeverity::Healthy => scheme.style(Role::Ok),
+        BundleStatusSeverity::Degraded => scheme.style(Role::Warning),
         BundleStatusSeverity::HostedDown => {
-            theme.style(Role::Danger).add_modifier(Modifier::BOLD)
+            scheme.style(Role::Danger).add_modifier(Modifier::BOLD)
         },
-        BundleStatusSeverity::Unhosted => theme.style(Role::Disabled),
+        BundleStatusSeverity::Unhosted => scheme.style(Role::Disabled),
     }
 }
 
@@ -331,7 +344,7 @@ mod tests {
     use super::*;
     use ratatui::{Terminal, backend::TestBackend};
 
-    use crate::tui::Theme;
+    use crate::tui::ResolvedColorScheme;
     use crate::tui::actions::{BindingContext, EffectiveBindings};
     use crate::tui::state::TuiLaunchOptions;
 
@@ -345,7 +358,8 @@ mod tests {
             look_lines: None,
             available_bundles: vec!["agentmux".to_string()],
             bindings: None,
-            theme: Theme::default(),
+            color_scheme: ResolvedColorScheme::default(),
+            selection: Default::default(),
         });
         state.open_picker();
         let mut terminal =
@@ -401,7 +415,7 @@ mod theme_tests {
     use super::*;
 
     /// Bundle severity maps to roles, not to hardcoded colors: both themes
-    /// resolve every severity, and the default theme keeps the exact colors
+    /// resolve every severity, and the default scheme keeps the exact colors
     /// the literals used to carry.
     #[test]
     fn severity_styles_follow_the_active_theme() {
@@ -434,16 +448,23 @@ mod theme_tests {
         ];
         for (severity, role, default_fg, contrast_fg) in cases {
             assert_eq!(
-                bundle_status_severity_style(severity, &Theme::default()).fg,
+                bundle_status_severity_style(
+                    severity,
+                    &ResolvedColorScheme::default()
+                )
+                .fg,
                 Some(default_fg),
-                "{severity:?} changed color under the default theme"
+                "{severity:?} changed color under the default scheme"
             );
-            let contrast =
-                Theme::named("contrast").expect("contrast theme exists");
+            let contrast = ResolvedColorScheme::named(
+                "contrast",
+                crate::tui::ColorDepth::TrueColor,
+            )
+            .expect("contrast scheme exists");
             assert_eq!(
                 bundle_status_severity_style(severity, &contrast).fg,
                 Some(contrast_fg),
-                "{severity:?} is not re-skinned by the contrast theme"
+                "{severity:?} is not re-skinned by the contrast scheme"
             );
             assert_eq!(
                 bundle_status_severity_style(severity, &contrast).fg,

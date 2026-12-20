@@ -1,0 +1,25 @@
+# Built-in color scheme: Monokai.
+# Provenance: Monokai palette as shipped in sickill/vim-monokai
+# (TextMate Monokai conversion); role assignments chosen from its
+# highlight palette.
+
+name = "monokai"
+background = "#272822"
+
+[roles]
+accent = "#66d9ef"
+attention = "#fd971f"
+muted = "#90908a"
+disabled = { rgb = "#75715e", ansi-16 = "gray" }
+text = "#f8f8f2"
+surface = { bg = "#3c3d37" }
+selection = { fg = "#f8f8f2", bg = "#49483e" }
+ok = "#a6e22e"
+warning = "#e6db74"
+danger = "#f92672"
+user = "#a6e22e"
+agent = "#66d9ef"
+cognition = "#ae81ff"
+tool = "#f92672"
+result = "#fd971f"
+update = "#f4bf75"

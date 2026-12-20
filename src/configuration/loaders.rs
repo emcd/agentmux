@@ -38,7 +38,7 @@ use super::{
 };
 
 use super::bindings::validate_binding_group;
-use crate::tui::{Theme, ThemeName};
+use crate::tui::{color_scheme_def, color_scheme_names};
 
 /// Loads bundle-group membership metadata for configured bundles.
 ///
@@ -255,53 +255,47 @@ pub fn load_ui_configuration(
         .map(|raw| validate_binding_group(&raw, &path))
         .transpose()?;
 
-    let theme = parsed.theme;
-
     Ok(Some(UiConfiguration {
         default_bundle,
-        theme,
+        color_scheme: parsed.color_scheme,
         bindings,
     }))
 }
 
-/// Validates a configured theme name against the built-ins the TUI ships,
-/// returning the theme it denotes.
+/// Validates a configured color-scheme name against the built-ins the TUI
+/// ships, returning the canonical name it denotes.
 ///
 /// Checked at the consuming edges — TUI launch and intentional pre-flight —
 /// rather than in [`load_ui_configuration`], so one-shot commands that only
 /// read neighboring `ui.toml` keys (default bundle, bindings) never fail on
-/// a theme they do not use. An empty or whitespace-only name is refused like
-/// an unknown one: absence is spelled by omitting the key, not by blanking
-/// it, so a blank value is a mistake rather than a default.
+/// a scheme they do not use. An empty or whitespace-only name is refused
+/// like an unknown one: absence is spelled by omitting the key, not by
+/// blanking it, so a blank value is a mistake rather than a default.
 ///
 /// # Errors
 ///
 /// Returns a structured error naming the path and the known built-ins when
-/// the name denotes no built-in theme.
-pub fn validated_ui_theme(
+/// the name denotes no built-in color scheme.
+pub fn validated_ui_color_scheme(
     path: &Path,
     name: &str,
-) -> Result<Theme, ConfigurationError> {
+) -> Result<String, ConfigurationError> {
     let trimmed = name.trim();
-    if let Some(theme) = Theme::named(trimmed) {
-        return Ok(theme);
+    if color_scheme_def(trimmed).is_some() {
+        return Ok(trimmed.to_string());
     }
-    let known = ThemeName::ALL
-        .iter()
-        .map(|theme| theme.name())
-        .collect::<Vec<_>>()
-        .join(", ");
+    let known = color_scheme_names().join(", ");
     if trimmed.is_empty() {
         return Err(ConfigurationError::invalid(
             path,
             format!(
-                "theme must name a built-in theme (expected one of: {known})"
+                "color-scheme must name a built-in color scheme (expected one of: {known})"
             ),
         ));
     }
     Err(ConfigurationError::invalid(
         path,
-        format!("unknown theme: {trimmed} (expected one of: {known})"),
+        format!("unknown color scheme: {trimmed} (expected one of: {known})"),
     ))
 }
 

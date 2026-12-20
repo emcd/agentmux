@@ -418,12 +418,18 @@ not the whole surface (a `[bindings]` group lives here too — see the
   bundle one-shot `agentmux send` uses when `--bundle` is omitted.
   When unset, the TUI falls back to the first available bundle while
   `agentmux send` requires an explicit `--bundle`.
-- `theme` — the named built-in TUI theme (`default`, `contrast`).
-  Omit for the default look. An unknown or blank name fails at TUI
-  launch and at `agentmux check configuration` with the built-ins
-  listed; other `ui.toml` readers skip only the name check (a
-  non-string value still fails shared typed TOML parsing as malformed
-  `ui.toml`).
+- `color-scheme` — the named built-in color scheme the TUI starts with
+  (`default`, `contrast`, `solarized-dark`, `solarized-light`,
+  `catppuccin-latte`, `catppuccin-mocha`, `tokyo-night`, `monokai`,
+  `gruvbox-dark`, `gruvbox-light`; see the
+  [TUI guide](tui.md#theming)). Omit for the default look. An unknown or
+  blank name fails at TUI launch and at `agentmux check configuration`
+  with the built-ins listed; other `ui.toml` readers skip only the name
+  check (a non-string value still fails shared typed TOML parsing as
+  malformed `ui.toml`). The Configuration picker (`F6`) can override the
+  scheme for a session, or remember a pin in
+  `<state-root>/ui-preferences.toml` (machine-written; a pin wins over
+  this key at launch until reset from the picker).
 
 A missing `ui.toml` resolves to no configured defaults. This file is
 read-only: Agentmux never writes to it.
@@ -687,8 +693,8 @@ policy = 'operator'
 # All defaults. Uncomment to set a default bundle.
 # default-bundle = 'work'
 
-# Uncomment to select a built-in TUI theme.
-# theme = 'default'
+# Uncomment to select a built-in color scheme.
+# color-scheme = 'default'
 ```
 
 ### `relay.toml`

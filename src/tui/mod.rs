@@ -27,13 +27,16 @@ pub use actions::{
     Action, AffectedClasses, BindingConfiguration, BindingContext,
     CapabilityClass, ChordError, ChordPattern, ConfiguredAction,
     ConfiguredBinding, EffectiveBindings, HelpEntry, HelpSection, HelpSource,
-    PrimaryModifier, UnreachableAction, binding_for, context_bindings,
-    default_binding, default_help_bindings, help_bindings,
-    interaction_choice_hint, interaction_write_hint, parse_chord, picker_hint,
-    primary_modifier, quit_unreachable, typing_binding, unreachable_actions,
+    PrimaryModifier, ShippedPresetChoice, UnreachableAction, binding_for,
+    context_bindings, default_binding, default_help_bindings,
+    effective_binding_for, help_bindings, interaction_choice_hint,
+    interaction_write_hint, parse_chord, picker_hint, primary_modifier,
+    quit_unreachable, typing_binding, unreachable_actions,
 };
 pub use keyboard::{KeyboardEnhancement, format_keyboard_enhancement_lines};
-pub use state::TuiLaunchOptions;
+pub use state::{
+    BaselineReloader, ConfiguredBaseline, LaunchSelection, TuiLaunchOptions,
+};
 pub use status::{
     BundleStatusDisplay, BundleStatusSeverity, RecipientReadiness,
     StartupFailureSummary, bundle_status_severity, format_bundle_status_line,
@@ -43,7 +46,12 @@ pub use target::{
     autocomplete_recipient_input, merge_tui_targets,
     parse_tui_target_identifier, sender_bound_bundle,
 };
-pub use theme::{Role, Theme, ThemeName};
+pub use theme::{
+    ColorDepth, ColorSchemeDef, ResolutionPath, ResolvedColorScheme, Role,
+    color_scheme_def, color_scheme_names, is_legacy_color_scheme,
+    parse_color_scheme, resolve_color_scheme, resolve_named_color_scheme,
+    shipped_color_schemes, validate_color_scheme,
+};
 
 struct TerminalRestoreGuard;
 

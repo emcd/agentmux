@@ -102,6 +102,20 @@ pub struct BindingConfiguration {
     pub rows: Vec<ConfiguredBinding>,
 }
 
+/// One shipped binding preset, resolved for runtime selection.
+///
+/// The rows are resolved at launch by the configuration layer (which owns
+/// the preset texts and their validation) and handed to the workbench so
+/// the Configuration picker can rebuild the effective table around a
+/// selection without reaching back into configuration loading.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShippedPresetChoice {
+    /// The preset's operator-facing name, as written under `presets`.
+    pub name: String,
+    /// The rows this preset contributes, in declaration order.
+    pub rows: Vec<ConfiguredBinding>,
+}
+
 /// One configured chord and what it invokes, per terminal capability class.
 ///
 /// A class left `None` is one the configuration did not speak for, and keeps

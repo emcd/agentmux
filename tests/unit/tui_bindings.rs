@@ -9,7 +9,8 @@ use std::path::PathBuf;
 use crossterm::event::{KeyCode, KeyModifiers};
 
 use agentmux::tui::{
-    Action, BindingContext, Theme, TuiLaunchOptions, default_binding,
+    Action, BindingContext, ResolvedColorScheme, TuiLaunchOptions,
+    default_binding,
     workbench::{Workbench, WorkbenchField, WorkbenchPickerColumn},
 };
 
@@ -21,7 +22,8 @@ fn binding_workbench() -> Workbench {
         look_lines: None,
         available_bundles: vec!["agentmux".to_string()],
         bindings: None,
-        theme: Theme::default(),
+        color_scheme: ResolvedColorScheme::default(),
+        selection: Default::default(),
     })
 }
 
@@ -134,10 +136,23 @@ fn the_global_rows_lead_the_lookup_whatever_surface_is_open() {
         }
         assert_eq!(
             workbench.binding_lookup_order(),
-            [BindingContext::Global, surface],
+            vec![BindingContext::Global, surface],
             "global rows must lead the lookup with {surface:?} active"
         );
     }
+
+    // With the Configuration picker open the order gains a third slot: the
+    // screen surface beneath it, consulted after the picker context.
+    apply(&mut workbench, Action::OpenConfigurationPicker);
+    assert_eq!(
+        workbench.binding_lookup_order(),
+        vec![
+            BindingContext::Global,
+            BindingContext::ConfigurationPicker,
+            BindingContext::ComposeTo,
+        ],
+        "picker lookup is global, then picker, then the mode beneath"
+    );
 }
 
 #[test]

@@ -119,6 +119,23 @@ fn reference_column(state: &AppState) -> Vec<Line<'static>> {
         lines.push(Line::from(note));
     }
     lines.push(Line::from(""));
+    lines.push(help_section_heading("Configuration"));
+    let scheme_provenance = state.color_scheme_provenance();
+    lines.push(Line::from(format!(
+        "Color scheme: {} ({})",
+        scheme_provenance.effective,
+        scheme_provenance.source.label()
+    )));
+    lines.push(Line::from(format!("Depth: {}", state.color_depth.name())));
+    let presets_provenance = state.binding_presets_provenance();
+    lines.push(Line::from(format!(
+        "Binding presets: {} ({})",
+        super::super::super::state::display_preset_list(
+            &presets_provenance.effective
+        ),
+        presets_provenance.source.label()
+    )));
+    lines.push(Line::from(""));
     lines.push(help_section_heading("To Field Grammar"));
     for note in TO_FIELD_GRAMMAR {
         lines.push(Line::from(*note));
@@ -427,7 +444,7 @@ mod tests {
     use crossterm::event::{KeyCode, KeyModifiers};
     use ratatui::{Terminal, backend::TestBackend};
 
-    use crate::tui::Theme;
+    use crate::tui::ResolvedColorScheme;
     use crate::tui::actions::default_binding;
     use crate::tui::keyboard::KeyboardEnhancement;
     use crate::tui::state::{AppState, TuiLaunchOptions};
@@ -439,12 +456,12 @@ mod tests {
     /// bindings at. The last is above the height the whole overlay fits in, and
     /// is the control: if the property below held only where content overflows,
     /// an overlay that showed nothing and said so would satisfy it everywhere.
-    const HEIGHTS: [u16; 6] = [24, 30, 36, 41, 44, 48];
+    const HEIGHTS: [u16; 7] = [24, 30, 36, 41, 44, 52, 58];
 
     /// The height at and above which nothing scrolls, measured rather than
     /// chosen. Generation is one line per behavior, so this rises whenever the
     /// table gains rows; a failure here is that fact arriving, not a flake.
-    const FITS_FROM: u16 = 48;
+    const FITS_FROM: u16 = 58;
 
     /// One overlay across several frames, so a scroll position survives the
     /// redraw that publishes the bounds it is clamped against.
@@ -469,7 +486,8 @@ mod tests {
                 look_lines: None,
                 available_bundles: vec!["agentmux".to_string()],
                 bindings: None,
-                theme: Theme::default(),
+                color_scheme: ResolvedColorScheme::default(),
+                selection: Default::default(),
             });
             state.set_keyboard_enhancement(enhancement);
             state.help_overlay_open = true;

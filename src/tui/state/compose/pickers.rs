@@ -18,6 +18,7 @@ impl AppState {
     }
 
     fn open_picker_focused(&mut self, focus: PickerColumn) {
+        self.cancel_configuration_picker();
         self.picker_open = true;
         self.events_overlay_open = false;
         self.help_overlay_open = false;
@@ -36,6 +37,7 @@ impl AppState {
     /// it first so the change lands on the mode beneath, whichever surface the
     /// operator invoked it from.
     pub fn dismiss_surfaces(&mut self) {
+        self.cancel_configuration_picker();
         self.close_picker();
         self.events_overlay_open = false;
         self.help_overlay_open = false;
@@ -75,6 +77,7 @@ impl AppState {
     pub fn toggle_events_overlay(&mut self) {
         self.events_overlay_open = !self.events_overlay_open;
         if self.events_overlay_open {
+            self.cancel_configuration_picker();
             self.close_picker();
             self.help_overlay_open = false;
             self.ensure_pending_choice_selection();
@@ -84,6 +87,7 @@ impl AppState {
     pub fn toggle_help_overlay(&mut self) {
         self.help_overlay_open = !self.help_overlay_open;
         if self.help_overlay_open {
+            self.cancel_configuration_picker();
             self.close_picker();
             self.events_overlay_open = false;
             // Help answers the same way wherever it was opened from, and where
