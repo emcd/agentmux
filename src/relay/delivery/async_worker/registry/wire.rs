@@ -10,9 +10,55 @@ use crate::relay::delivery::observability;
 use crate::transports::{OutputView, WorkerReadinessState};
 
 use super::{
-    AsyncDeliveryRegistry, WorkerOwner, acp_readiness_is_ready,
-    build_worker_key,
+    AsyncDeliveryRegistry, AsyncWorkerEntry, WorkerOwner,
+    acp_readiness_is_ready, build_worker_key,
 };
+
+/// One locked observation of an entry's serving-relevant state:
+/// the single predicate surface bundle bring-up's prime wait and
+/// the `list` projection both read, so the two can never disagree
+/// about whether a generation is serving. Captured whole under
+/// one workers-lock acquisition (see `worker_attempt_snapshot`
+/// and [`supervised_session_is_ready`]), never assembled field by
+/// field across acquisitions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::relay) struct ServingObservation {
+    pub readiness: Option<WorkerReadinessState>,
+    pub stopping: bool,
+    pub closing: bool,
+    pub fail_stopped: bool,
+    pub has_wire_view: bool,
+}
+
+impl ServingObservation {
+    /// Captures the observation from a locked entry.
+    pub(in crate::relay) fn from_entry(entry: &AsyncWorkerEntry) -> Self {
+        Self {
+            readiness: entry.readiness,
+            stopping: entry.stopping,
+            closing: entry.closing,
+            fail_stopped: entry.fail_stopped,
+            has_wire_view: entry.wire_output_view.is_some(),
+        }
+    }
+
+    /// The one serving predicate: readiness in the accepted set
+    /// (`Available | Busy` — the set `list` reports), the entry
+    /// not stopping, closing, or fail-stopped, and — for answers
+    /// that must name a supervised generation — a published wire
+    /// view. A fail-stopped owner never serves, however ready it
+    /// last reported and whatever view it published.
+    pub(in crate::relay) fn is_serving(
+        &self,
+        require_wire_view: bool,
+    ) -> bool {
+        !self.stopping
+            && !self.closing
+            && !self.fail_stopped
+            && (!require_wire_view || self.has_wire_view)
+            && acp_readiness_is_ready(self.readiness)
+    }
+}
 
 /// Publishes a supervised generation as serving: readiness and
 /// the wire look handle land together, under one acquisition and
@@ -98,11 +144,7 @@ pub(in crate::relay) fn supervised_session_is_ready(
     let Some(entry) = workers.get(&key) else {
         return false;
     };
-    !entry.stopping
-        && !entry.closing
-        && !entry.fail_stopped
-        && entry.wire_output_view.is_some()
-        && acp_readiness_is_ready(entry.readiness)
+    ServingObservation::from_entry(entry).is_serving(true)
 }
 
 /// The wire worker's published look handle, if its transport has

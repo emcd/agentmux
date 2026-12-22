@@ -710,3 +710,158 @@ mod unconstructible_child_reports_own_cause_tests {
         }
     }
 }
+
+/// The supervised prime wait's wire-view conjunct (eager-startup
+/// falsification pin): a same-key worker reporting `Available`
+/// without a published wire view is NOT serving for a supervised
+/// member — a legacy or mismatched generation must never be
+/// adopted as matching. Dropping the `require_wire_view` check in
+/// `wait_for_attempt_ready` (the silent-skip mutant: `Ok` without
+/// a wire owner) fails the first assertion deterministically.
+#[cfg(test)]
+mod supervised_wait_wire_view_tests {
+    use super::super::super::super::async_worker::{
+        adopt_registered_attempt, build_worker_key, mark_worker_fail_stopped,
+        publish_wire_serving_if_owner, register_worker, set_worker_readiness,
+        supervised_session_is_ready, unregister_worker,
+    };
+    use super::super::*;
+    use crate::transports::{
+        LookMode, LookSnapshotPayload, OutputView, TransportError,
+        WorkerReadinessState,
+    };
+    use std::path::Path;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
+    use tokio::sync::mpsc::unbounded_channel;
+
+    struct StubView;
+    impl OutputView for StubView {
+        fn look(
+            &self,
+            _mode: LookMode,
+        ) -> Result<LookSnapshotPayload, TransportError> {
+            Ok(LookSnapshotPayload::Lines {
+                snapshot_lines: Vec::new(),
+            })
+        }
+    }
+
+    #[test]
+    fn supervised_wait_never_accepts_serving_without_wire_view() {
+        let delivery = Arc::new(crate::relay::delivery::DeliveryContext::new(
+            Default::default(),
+        ));
+        let registry = delivery.async_registry();
+        let key = build_worker_key(
+            "wireview-ns",
+            Path::new("/wireview-rt"),
+            "wireview-target",
+        );
+        let (sender, _receiver) = unbounded_channel();
+        let owner = register_worker(
+            registry,
+            key.clone(),
+            sender,
+            Arc::new(AtomicUsize::new(0)),
+            false,
+        );
+        // The staged worker reports serving readiness but has
+        // published no wire view: exactly the shape a same-key
+        // legacy generation leaves behind.
+        set_worker_readiness(
+            registry,
+            "wireview-ns",
+            Path::new("/wireview-rt"),
+            "wireview-target",
+            WorkerReadinessState::Available,
+        );
+        let waited = adopt_registered_attempt(registry, &key);
+        let refused = wait_for_attempt_ready(
+            &delivery,
+            registry,
+            &key,
+            waited,
+            "wireview-target",
+            "supervised adapter",
+            "runtime_supervised_startup_failed",
+            "runtime_supervised_unavailable",
+            "relay.supervised_failed_stop",
+            300,
+            true,
+        )
+        .expect_err(
+            "Available without a wire view must never satisfy the \
+             supervised serving predicate",
+        );
+        assert_eq!(
+            refused.0, "runtime_startup_failed",
+            "the refusal is the bounded-wait timeout, not a deferral \
+             or a silent success: {refused:?}"
+        );
+        // Publishing the wire view under this owner (the
+        // generation-build co-publish) makes the same attempt
+        // serving; the wait now succeeds.
+        assert!(
+            publish_wire_serving_if_owner(
+                registry,
+                owner,
+                "wireview-ns",
+                Path::new("/wireview-rt"),
+                "wireview-target",
+                Some(Arc::new(StubView)),
+            ),
+            "the owner-checked co-publish lands on its own attempt"
+        );
+        let waited = adopt_registered_attempt(registry, &key);
+        wait_for_attempt_ready(
+            &delivery,
+            registry,
+            &key,
+            waited,
+            "wireview-target",
+            "supervised adapter",
+            "runtime_supervised_startup_failed",
+            "runtime_supervised_unavailable",
+            "relay.supervised_failed_stop",
+            300,
+            true,
+        )
+        .expect("a wired, serving generation satisfies the supervised wait");
+        // Fail-stop control (Tier-1 executed): the same owner
+        // fail-stopped must satisfy NEITHER predicate — `list`
+        // reports not-ready and the prime wait returns the typed
+        // failed-stop error promptly instead of Ok or a timeout.
+        // Both read the one shared serving predicate, so they
+        // cannot disagree here.
+        mark_worker_fail_stopped(registry, &key, owner);
+        assert!(
+            !supervised_session_is_ready(
+                registry,
+                "wireview-ns",
+                Path::new("/wireview-rt"),
+                "wireview-target",
+            ),
+            "a fail-stopped owner is not ready for list"
+        );
+        let stopped = wait_for_attempt_ready(
+            &delivery,
+            registry,
+            &key,
+            adopt_registered_attempt(registry, &key),
+            "wireview-target",
+            "supervised adapter",
+            "runtime_supervised_startup_failed",
+            "runtime_supervised_unavailable",
+            "relay.supervised_failed_stop",
+            300,
+            true,
+        )
+        .expect_err("a fail-stopped owner must not satisfy startup");
+        assert_eq!(
+            stopped.0, "relay.supervised_failed_stop",
+            "the refusal is the typed failed-stop, promptly: {stopped:?}"
+        );
+        unregister_worker(&delivery, registry, &key, owner);
+    }
+}

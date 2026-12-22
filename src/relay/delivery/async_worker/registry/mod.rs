@@ -456,6 +456,12 @@ pub(in crate::relay::delivery) fn mark_worker_fail_stopped(
         && entry.owner == owner
     {
         entry.fail_stopped = true;
+        // The serving claim leaves with the fail-stop: the wire
+        // view is withdrawn in the same acquisition, so no
+        // observer can read this generation as serving on its
+        // last readiness either (the shared serving predicate
+        // excludes fail-stopped entries regardless).
+        entry.wire_output_view = None;
     }
 }
 
@@ -771,8 +777,9 @@ pub(in crate::relay) fn get_pty_worker_output_view(
 
 mod wire;
 pub(in crate::relay) use self::wire::{
-    clear_wire_serving_if_owner, get_wire_worker_output_view,
-    publish_wire_serving_if_owner, supervised_session_is_ready,
+    ServingObservation, clear_wire_serving_if_owner,
+    get_wire_worker_output_view, publish_wire_serving_if_owner,
+    supervised_session_is_ready,
 };
 
 /// Resolves the polymorphic [`OutputView`] handle for a look target, hiding the

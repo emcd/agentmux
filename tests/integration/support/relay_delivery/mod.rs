@@ -10,7 +10,8 @@ pub(crate) use bundle::{
 };
 pub(crate) use spawn::{
     RelayChildGuard, drain_child_stdout, spawn_relay_with_fake_tmux,
-    spawn_relay_with_fake_tmux_and_env, wait_for_relay_ready,
+    spawn_relay_with_fake_tmux_and_env,
+    spawn_relay_with_fake_tmux_and_env_and_args, wait_for_relay_ready,
     write_fake_tmux_script,
 };
 pub(crate) use tmux::{

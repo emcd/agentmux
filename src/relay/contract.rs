@@ -235,6 +235,12 @@ pub struct ReconciliationReport {
     pub bootstrap_session: Option<String>,
     pub created_sessions: Vec<String>,
     pub pruned_sessions: Vec<String>,
+    /// Supervised members whose worker this pass newly elected
+    /// (adopting an already-serving worker is not listed): the
+    /// `up` changed accounting carries these alongside creations,
+    /// so a first `up` that starts an adapter reports hosted
+    /// while a repeated `up` reports skipped.
+    pub elected_sessions: Vec<String>,
     /// Configured sessions that are not ready after the pass, each carrying the
     /// cause — a creation failure, or a session that exists but is not ready.
     pub failed_startups: Vec<StartupFailureRecord>,

@@ -366,6 +366,7 @@ pub(in crate::relay) fn initialize_pty_target_for_startup(
         "Pty",
         "runtime_pty_startup_failed",
         "runtime_pty_unavailable",
+        "runtime_pty_failed_stop",
         PTY_STARTUP_PRIME_TIMEOUT_MS,
         false,
     )
@@ -403,6 +404,7 @@ fn wait_for_attempt_ready(
     transport_label: &str,
     unregistered_code: &str,
     unavailable_code: &str,
+    fail_stopped_code: &str,
     timeout_ms: u64,
     require_wire_view: bool,
 ) -> Result<(), (String, String, Option<serde_json::Value>)> {
@@ -491,25 +493,41 @@ fn wait_for_attempt_ready(
                 }),
             ));
         }
-        let readiness = snapshot.and_then(|(_, readiness, ..)| readiness);
-        let stopping = snapshot
-            .as_ref()
-            .map(|(_, _, stopping, ..)| *stopping)
-            .unwrap_or(false);
-        let wire_view = snapshot
-            .as_ref()
-            .map(|(_, _, _, wire_view)| *wire_view)
-            .unwrap_or(false);
-        if super::super::async_worker::acp_readiness_is_ready(readiness)
-            && !stopping
-            && (!require_wire_view || wire_view)
-        {
+        let observation =
+            snapshot.as_ref().map(|(_, observation)| *observation);
+        let readiness =
+            observation.and_then(|observation| observation.readiness);
+        // The one serving predicate, shared with `list` including
+        // its closing and fail-stopped exclusions: a fail-stopped
+        // owner never satisfies startup, however ready it last
+        // reported.
+        if observation.is_some_and(|observation| {
+            observation.is_serving(require_wire_view)
+        }) {
             // A serving worker is definitionally not described by a failure
             // record, and a new entry carries a fresh handle anyway: there
             // is no stale state to clear. Eligibility was rechecked on this
             // same snapshot, so a stopping entry is never reported serving
             // no matter when the stop landed relative to this poll.
             return Ok(());
+        }
+        // A fail-stopped waited attempt ends the wait promptly with
+        // its typed code: the entry is retained precisely so no
+        // replacement is admitted, and waiting it out would only
+        // trade this answer for a generic timeout.
+        if observation.is_some_and(|observation| observation.fail_stopped) {
+            return Err(startup_failure_error(
+                waited
+                    .as_ref()
+                    .and_then(|(_, completion)| completion.read()),
+                fail_stopped_code,
+                &format!(
+                    "{transport_label} worker fail-stopped during startup"
+                ),
+                json!({
+                    "target_session": target_session.to_string(),
+                }),
+            ));
         }
         // An Unavailable observation for the waited attempt ends the wait.
         // A recorded cause wins: construction records before it publishes
@@ -625,9 +643,9 @@ pub(in crate::relay) fn initialize_supervised_target_for_startup(
     runtime_directory: &std::path::Path,
     target_member: &BundleMember,
     choices_pending_max: usize,
-) -> Result<(), (String, String, Option<serde_json::Value>)> {
+) -> Result<bool, (String, String, Option<serde_json::Value>)> {
     if target_member.adapter.is_none() {
-        return Ok(());
+        return Ok(false);
     }
     // Checked before the worker is created, not only while waiting on it:
     // starting a target means spawning an adapter process, and a relay on
@@ -678,6 +696,13 @@ pub(in crate::relay) fn initialize_supervised_target_for_startup(
         ));
     }
     let mut waited = adopt_registered_attempt(registry, &key);
+    // Whether THIS pass elected the worker (vs adopting one a
+    // concurrent election already installed): the reconcile
+    // `changed` accounting distinguishes a new election from an
+    // adoption, so a first `up` after a held host reports hosted
+    // while a repeated `up` over the serving worker reports
+    // skipped.
+    let mut newly_elected = false;
     if waited.is_none() {
         let (sender, receiver) =
             tokio_mpsc::unbounded_channel::<AsyncDeliveryTask>();
@@ -724,6 +749,7 @@ pub(in crate::relay) fn initialize_supervised_target_for_startup(
                     WorkerTransportSource::Supervised(bootstrap),
                 );
                 waited = Some((owner, completion));
+                newly_elected = true;
             },
             PtyElection::Existing { owner, completion } => {
                 waited = Some((owner, completion));
@@ -739,9 +765,11 @@ pub(in crate::relay) fn initialize_supervised_target_for_startup(
         "supervised adapter",
         "runtime_supervised_startup_failed",
         "runtime_supervised_unavailable",
+        "relay.supervised_failed_stop",
         timeout_ms,
         true,
     )
+    .map(|()| newly_elected)
 }
 
 /// Reports a startup abandoned because the relay is shutting down. The

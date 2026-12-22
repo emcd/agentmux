@@ -38,7 +38,7 @@ use std::sync::{Arc, Mutex, atomic::AtomicUsize};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::relay::{AsyncDeliveryTask, RelayError, relay_error};
-use crate::transports::{WorkerFailureReason, WorkerReadinessState};
+use crate::transports::WorkerFailureReason;
 
 use super::registry::{
     AsyncDeliveryRegistry, AsyncWorkerEntry, AsyncWorkerKey, WorkerOwner,
@@ -116,25 +116,25 @@ pub(in crate::relay::delivery) fn adopt_registered_attempt(
     Some((entry.owner, entry.completion.clone()))
 }
 
-/// Atomically snapshots the registered worker's owner, readiness, and
-/// stopping state. One acquisition covers all three fields, so a serving
-/// observation is always attributed to the owner that produced it — never
-/// another worker's target-scoped readiness treated as the waited attempt's
-/// result — and the lifecycle eligibility is rechecked as part of the same
-/// coherent observation the serving decision reads. A stop landing after
-/// the snapshot is a later event, not a misattribution; an entry already
-/// stopping at the snapshot is never reported serving.
+/// Atomically snapshots the registered worker's owner and serving
+/// observation. One acquisition covers owner and observation
+/// together, so a serving observation is always attributed to the
+/// owner that produced it — never another worker's target-scoped
+/// readiness treated as the waited attempt's result — and the
+/// lifecycle eligibility (stopping, closing, fail-stopped) is
+/// rechecked as part of the same coherent observation the serving
+/// decision reads. A stop landing after the snapshot is a later
+/// event, not a misattribution; an entry already stopping at the
+/// snapshot is never reported serving.
 pub(in crate::relay::delivery) fn worker_attempt_snapshot(
     registry: &AsyncDeliveryRegistry,
     key: &AsyncWorkerKey,
-) -> Option<(WorkerOwner, Option<WorkerReadinessState>, bool, bool)> {
+) -> Option<(WorkerOwner, super::registry::ServingObservation)> {
     let workers = registry.workers.lock().ok()?;
     let entry = workers.get(key)?;
     Some((
         entry.owner,
-        entry.readiness,
-        entry.stopping,
-        entry.wire_output_view.is_some(),
+        super::registry::ServingObservation::from_entry(entry),
     ))
 }
 
@@ -615,6 +615,7 @@ mod snapshot_attribution_tests {
     };
     use super::construction_completion_fixtures::*;
     use super::*;
+    use crate::transports::WorkerReadinessState;
 
     /// Owner and readiness move together in one snapshot: a serving
     /// observation is always attributed to the owner that produced it.
@@ -640,25 +641,38 @@ mod snapshot_attribution_tests {
             key.target_session.as_str(),
             WorkerReadinessState::Available,
         );
-        let (owner, readiness, stopping, wire_view) =
+        let (owner, observation) =
             worker_attempt_snapshot(registry, &key).expect("registered");
         assert_eq!(owner, first, "readiness is attributed to A");
         assert!(
-            acp_readiness_is_ready(readiness),
+            acp_readiness_is_ready(observation.readiness),
             "A serving is observable in the same snapshot"
         );
-        assert!(!stopping, "a fresh registration is not stopping");
-        assert!(!wire_view, "a fresh registration has no wire view");
+        assert!(
+            !observation.stopping,
+            "a fresh registration is not stopping"
+        );
+        assert!(
+            !observation.has_wire_view,
+            "a fresh registration has no wire view"
+        );
+        assert!(
+            !observation.fail_stopped,
+            "a fresh registration is not fail-stopped"
+        );
         // Replacement: the snapshot moves owner and readiness together —
         // never A's owner with B's readiness or vice versa.
         unregister_worker(&delivery, registry, &key, first);
         let second = install(registry, &key);
-        let (owner, readiness, stopping, ..) =
+        let (owner, observation) =
             worker_attempt_snapshot(registry, &key).expect("re-registered");
         assert_eq!(owner, second, "the snapshot follows the replacement");
-        assert!(!stopping, "the replacement is not stopping either");
         assert!(
-            !acp_readiness_is_ready(readiness),
+            !observation.stopping,
+            "the replacement is not stopping either"
+        );
+        assert!(
+            !acp_readiness_is_ready(observation.readiness),
             "the fresh registration carries no readiness A published"
         );
         unregister_worker(&delivery, registry, &key, second);

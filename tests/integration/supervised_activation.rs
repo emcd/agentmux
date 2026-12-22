@@ -19,7 +19,7 @@ use crate::support::relay_delivery::{
     tmux_available, tmux_command,
 };
 
-fn resolve_tmux() -> PathBuf {
+pub(crate) fn resolve_tmux() -> PathBuf {
     let path_var = std::env::var_os("PATH").unwrap_or_default();
     for dir in std::env::split_paths(&path_var) {
         let candidate = dir.join("tmux");
@@ -30,7 +30,7 @@ fn resolve_tmux() -> PathBuf {
     PathBuf::from("tmux")
 }
 
-fn write_activation_config(
+pub(crate) fn write_activation_config(
     root: &Path,
     counter: &Path,
     adapter_exe: &str,
@@ -127,7 +127,7 @@ policy = "default"
     ConfigurationRoots::single(root.to_path_buf())
 }
 
-fn counter_runs(counter: &Path) -> usize {
+pub(crate) fn counter_runs(counter: &Path) -> usize {
     fs::read_to_string(counter)
         .map(|text| text.lines().count())
         .unwrap_or(0)

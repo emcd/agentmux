@@ -173,6 +173,7 @@ mod snapshot_storm_tests {
     use super::super::super::register_worker_with_readiness;
     use super::super::construction_completion_fixtures::*;
     use super::super::*;
+    use crate::transports::WorkerReadinessState;
     use std::sync::Arc;
     use std::sync::atomic::AtomicUsize;
 
@@ -255,14 +256,14 @@ mod snapshot_storm_tests {
                 for _ in 0..100 {
                     barrier.wait();
                     for _ in 0..30 {
-                        if let Some((snapshot_owner, readiness, _stopping, ..)) =
+                        if let Some((snapshot_owner, observation)) =
                             worker_attempt_snapshot(registry, &target)
                             && let Some(expected) = logged
                                 .lock()
                                 .expect("log mutex")
                                 .get(&snapshot_owner)
                         {
-                            if Some(*expected) == readiness {
+                            if Some(*expected) == observation.readiness {
                                 asserted.fetch_add(
                                     1,
                                     std::sync::atomic::Ordering::Relaxed,
@@ -270,7 +271,7 @@ mod snapshot_storm_tests {
                             } else {
                                 failures.lock().expect("failures mutex").push(
                                     format!(
-                                        "logged owner {snapshot_owner:?} published {expected:?} but observed {readiness:?}"
+                                        "logged owner {snapshot_owner:?} published {expected:?} but observed {observation:?}"
                                     ),
                                 );
                             }
@@ -307,6 +308,7 @@ mod snapshot_stopping_tests {
     };
     use super::super::construction_completion_fixtures::*;
     use super::super::*;
+    use crate::transports::WorkerReadinessState;
 
     /// The snapshot carries the entry's stopping state in the same
     /// acquisition as owner and readiness, so the prime wait's serving
@@ -325,28 +327,28 @@ mod snapshot_stopping_tests {
             key.target_session.as_str(),
             WorkerReadinessState::Available,
         );
-        let (snapshot_owner, readiness, stopping, ..) =
+        let (snapshot_owner, observation) =
             worker_attempt_snapshot(registry, &key).expect("registered");
         assert_eq!(snapshot_owner, owner, "snapshot names the owner");
         assert!(
-            acp_readiness_is_ready(readiness),
+            acp_readiness_is_ready(observation.readiness),
             "serving is observable before the stop"
         );
-        assert!(!stopping, "nothing stopped yet");
+        assert!(!observation.stopping, "nothing stopped yet");
         stop_workers_for_bundle(
             registry,
             key.namespace.as_str(),
             key.runtime_directory.as_path(),
         );
-        let (stopped_owner, stopped_readiness, stopped, ..) =
+        let (stopped_owner, stopped_observation) =
             worker_attempt_snapshot(registry, &key).expect("still registered");
         assert_eq!(stopped_owner, owner, "the stop names no successor");
         assert!(
-            acp_readiness_is_ready(stopped_readiness),
+            acp_readiness_is_ready(stopped_observation.readiness),
             "readiness is unchanged by the stop"
         );
         assert!(
-            stopped,
+            stopped_observation.stopping,
             "an entry stopping after a valid ready observation reports it"
         );
         unregister_worker(&delivery, registry, &key, owner);
@@ -360,6 +362,7 @@ mod owner_checked_readiness_tests {
     };
     use super::super::construction_completion_fixtures::*;
     use super::super::*;
+    use crate::transports::WorkerReadinessState;
 
     fn publish(
         registry: &AsyncDeliveryRegistry,
@@ -389,28 +392,28 @@ mod owner_checked_readiness_tests {
         let key = key("construction-owner-checked");
         let first = install(registry, &key);
         publish(registry, first, &key, WorkerReadinessState::Available);
-        let (_, readiness, ..) =
+        let (_, observation) =
             worker_attempt_snapshot(registry, &key).expect("registered");
         assert!(
-            acp_readiness_is_ready(readiness),
+            acp_readiness_is_ready(observation.readiness),
             "the current owner publishes"
         );
         let second = install(registry, &key);
         assert_ne!(second, first, "the test needs a successor");
         publish(registry, first, &key, WorkerReadinessState::Busy);
-        let (owner, readiness, ..) =
+        let (owner, observation) =
             worker_attempt_snapshot(registry, &key).expect("replaced");
         assert_eq!(owner, second, "the entry names the successor");
         assert!(
-            readiness.is_none(),
+            observation.readiness.is_none(),
             "the stale publish changed nothing: no readiness A never published"
         );
         publish(registry, second, &key, WorkerReadinessState::Busy);
-        let (owner, readiness, ..) =
+        let (owner, observation) =
             worker_attempt_snapshot(registry, &key).expect("replaced");
         assert_eq!(owner, second, "the entry still names the successor");
         assert!(
-            acp_readiness_is_ready(readiness),
+            acp_readiness_is_ready(observation.readiness),
             "the current owner publishes"
         );
         unregister_worker(&delivery, registry, &key, second);

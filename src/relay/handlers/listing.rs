@@ -66,9 +66,14 @@ pub(super) fn handle_bundle_up(
         &paths,
         choices_pending_max(authorization),
     )?;
+    // New supervised elections count as change alongside legacy
+    // creations/prunes: a first `up` that starts an adapter is a
+    // hosting change even though no legacy session was created,
+    // while a repeated `up` adopting the serving worker is not.
     let changed = report.bootstrap_session.is_some()
         || !report.created_sessions.is_empty()
-        || !report.pruned_sessions.is_empty();
+        || !report.pruned_sessions.is_empty()
+        || !report.elected_sessions.is_empty();
     // The outcome comes from readiness, not from what the pass created: a bundle
     // whose sessions were all already running and ready changed nothing and is
     // still up, while a session that was created but never became ready is a
@@ -343,10 +348,10 @@ pub(in crate::relay) fn build_listed_bundle(
                 tmux_socket,
                 member,
             ),
-            // A deferred member stays visible with its explicit
-            // disposition: `ready` is false (the aggregate health
-            // folds it as not ready), but it is neither absent nor
-            // a startup failure — the inscription at marking time
+            // A deferred or held member stays visible with its
+            // explicit disposition: `ready` is false (the aggregate
+            // health folds it as not ready), but it is neither absent
+            // nor a startup failure — the inscription at marking time
             // is the record, and the status here is its projection.
             status: if delivery.member_is_deferred_for(
                 enumerate_bundle.bundle_name.as_str(),
@@ -354,6 +359,12 @@ pub(in crate::relay) fn build_listed_bundle(
                 member.id.as_str(),
             ) {
                 Some(DEFERRED_FIRST_SEND_STATUS.to_string())
+            } else if delivery.member_is_held_for(
+                enumerate_bundle.bundle_name.as_str(),
+                enumerate_runtime_directory,
+                member.id.as_str(),
+            ) {
+                Some(HELD_STATUS.to_string())
             } else {
                 None
             },
@@ -409,6 +420,12 @@ pub(in crate::relay) fn build_listed_bundle(
 /// The `list` status spelling for a member inscribed as deferred
 /// to a first-send election.
 const DEFERRED_FIRST_SEND_STATUS: &str = "deferred (first-send election)";
+
+/// The `list` status spelling for a member held by a
+/// process-only host: registered, not started, sends refused
+/// until `up` — no election is scheduled, so neither the
+/// deferred spelling nor silence is honest here.
+const HELD_STATUS: &str = "held (process-only host; election on up)";
 
 fn session_ready_for_list(
     delivery: &Arc<DeliveryContext>,
@@ -580,6 +597,59 @@ mod deferred_listing_tests {
         assert_eq!(
             listed.principals[0].status, None,
             "serving discharges the deferred inscription"
+        );
+    }
+
+    /// Held disposition pin (Tier-1 finding): a process-only host
+    /// member is HELD — shells registered, sends refused, no
+    /// election scheduled — so `list` shows the held spelling,
+    /// never the first-send deferred one. Visible, not ready,
+    /// not a failure; clearing (a startup attempt) removes it.
+    #[test]
+    fn held_member_is_visible_with_held_status() {
+        let delivery = Arc::new(DeliveryContext::new(Default::default()));
+        let runtime = Path::new("/held-listing-rt");
+        let bundle = BundleConfiguration {
+            schema_version: "1".to_string(),
+            bundle_name: "party".to_string(),
+            autostart: false,
+            groups: Vec::new(),
+            members: vec![supervised_member("alpha")],
+        };
+        delivery.mark_member_held_for(
+            "party",
+            runtime,
+            "alpha",
+            "process-only fixture",
+        );
+        let listed = build_listed_bundle(
+            &delivery,
+            &bundle,
+            runtime,
+            Path::new("/held-listing-rt/tmux.sock"),
+        )
+        .expect("list builds");
+        assert_eq!(listed.principals.len(), 1);
+        let principal = &listed.principals[0];
+        assert!(!principal.ready);
+        assert_eq!(
+            principal.status.as_deref(),
+            Some("held (process-only host; election on up)"),
+            "held is not spelled as a first-send deferral"
+        );
+        assert_eq!(listed.startup_failure_count, 0);
+
+        delivery.clear_member_held_for("party", runtime, "alpha");
+        let listed = build_listed_bundle(
+            &delivery,
+            &bundle,
+            runtime,
+            Path::new("/held-listing-rt/tmux.sock"),
+        )
+        .expect("list builds after clearing");
+        assert_eq!(
+            listed.principals[0].status, None,
+            "a startup attempt discharges the held inscription"
         );
     }
 }
