@@ -120,7 +120,6 @@ pub(in crate::relay) struct AsyncWorkerEntry {
     /// elected the attempt. Cloned out under the workers lock; waiters
     /// never touch it through any other path, so no replacement,
     /// unregister, or teardown can blind a waiter holding its clone.
-    #[cfg(feature = "pty")]
     pub completion: std::sync::Arc<super::attempt::AttemptCompletion>,
     /// The consumer generation this worker currently holds for its target, if it
     /// holds one.
@@ -345,7 +344,6 @@ pub(in crate::relay::delivery) fn register_worker(
                 stopping: false,
                 fail_stopped: false,
                 consumer_generation: None,
-                #[cfg(feature = "pty")]
                 completion: std::sync::Arc::new(
                     super::attempt::AttemptCompletion::default(),
                 ),
@@ -389,7 +387,6 @@ pub(in crate::relay::delivery) fn register_worker_if_absent(
             stopping: false,
             fail_stopped: false,
             consumer_generation: None,
-            #[cfg(feature = "pty")]
             completion: std::sync::Arc::new(
                 super::attempt::AttemptCompletion::default(),
             ),
@@ -431,7 +428,6 @@ pub(in crate::relay::delivery) fn register_worker_with_readiness(
                 stopping: false,
                 fail_stopped: false,
                 consumer_generation: None,
-                #[cfg(feature = "pty")]
                 completion: std::sync::Arc::new(
                     super::attempt::AttemptCompletion::default(),
                 ),
@@ -773,45 +769,11 @@ pub(in crate::relay) fn get_pty_worker_output_view(
         .and_then(|entry| entry.pty_output_view.clone())
 }
 
-/// Installs the wire worker's published look handle at
-/// generation build. Owner-checked like the pty install: a
-/// stale publisher never writes into a successor's slot. Call
-/// only after the wire transport successfully starts, so a look
-/// issued before activation keeps the established
-/// stale/unavailable answer.
-pub(in crate::relay) fn install_wire_worker_output_view(
-    registry: &AsyncDeliveryRegistry,
-    owner: WorkerOwner,
-    namespace: &str,
-    runtime_directory: &Path,
-    target_session: &str,
-    output_view: Option<Arc<dyn OutputView>>,
-) {
-    let key = build_worker_key(namespace, runtime_directory, target_session);
-    if let Ok(mut workers) = registry.workers.lock()
-        && let Some(entry) = workers.get_mut(&key)
-        && entry.owner == owner
-    {
-        entry.wire_output_view = output_view;
-    }
-}
-
-/// The wire worker's published look handle, if its transport has
-/// built and published one.
-pub(in crate::relay) fn get_wire_worker_output_view(
-    registry: &AsyncDeliveryRegistry,
-    namespace: &str,
-    runtime_directory: &Path,
-    target_session: &str,
-) -> Option<Arc<dyn OutputView>> {
-    let key = build_worker_key(namespace, runtime_directory, target_session);
-    registry
-        .workers
-        .lock()
-        .ok()?
-        .get(&key)
-        .and_then(|entry| entry.wire_output_view.clone())
-}
+mod wire;
+pub(in crate::relay) use self::wire::{
+    clear_wire_serving_if_owner, get_wire_worker_output_view,
+    publish_wire_serving_if_owner, supervised_session_is_ready,
+};
 
 /// Resolves the polymorphic [`OutputView`] handle for a look target, hiding the
 /// per-transport handle provenance from the relay look handler.

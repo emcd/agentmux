@@ -123,6 +123,7 @@ fn process_only_registration_seeds_configured_bundle_members() {
         &delivery,
         &configuration_roots,
         bundle_name,
+        temporary.path(),
     )
     .expect("register configured bundle members");
 

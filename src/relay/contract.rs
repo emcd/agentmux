@@ -48,6 +48,12 @@ pub struct ListedSession {
     pub name: Option<String>,
     pub transport: ListedSessionTransport,
     pub ready: bool,
+    /// Explicit disposition when the member is not simply
+    /// ready/not-ready — today only the deferred first-send
+    /// election spelling. Absent for ordinary members; never
+    /// inferred from a missing worker or a startup timeout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
 }
 
 /// Bundle live state in list-sessions payloads.

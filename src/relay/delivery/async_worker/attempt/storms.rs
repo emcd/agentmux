@@ -255,7 +255,7 @@ mod snapshot_storm_tests {
                 for _ in 0..100 {
                     barrier.wait();
                     for _ in 0..30 {
-                        if let Some((snapshot_owner, readiness, _stopping)) =
+                        if let Some((snapshot_owner, readiness, _stopping, ..)) =
                             worker_attempt_snapshot(registry, &target)
                             && let Some(expected) = logged
                                 .lock()
@@ -325,7 +325,7 @@ mod snapshot_stopping_tests {
             key.target_session.as_str(),
             WorkerReadinessState::Available,
         );
-        let (snapshot_owner, readiness, stopping) =
+        let (snapshot_owner, readiness, stopping, ..) =
             worker_attempt_snapshot(registry, &key).expect("registered");
         assert_eq!(snapshot_owner, owner, "snapshot names the owner");
         assert!(
@@ -338,7 +338,7 @@ mod snapshot_stopping_tests {
             key.namespace.as_str(),
             key.runtime_directory.as_path(),
         );
-        let (stopped_owner, stopped_readiness, stopped) =
+        let (stopped_owner, stopped_readiness, stopped, ..) =
             worker_attempt_snapshot(registry, &key).expect("still registered");
         assert_eq!(stopped_owner, owner, "the stop names no successor");
         assert!(
@@ -389,7 +389,7 @@ mod owner_checked_readiness_tests {
         let key = key("construction-owner-checked");
         let first = install(registry, &key);
         publish(registry, first, &key, WorkerReadinessState::Available);
-        let (_, readiness, _) =
+        let (_, readiness, ..) =
             worker_attempt_snapshot(registry, &key).expect("registered");
         assert!(
             acp_readiness_is_ready(readiness),
@@ -398,7 +398,7 @@ mod owner_checked_readiness_tests {
         let second = install(registry, &key);
         assert_ne!(second, first, "the test needs a successor");
         publish(registry, first, &key, WorkerReadinessState::Busy);
-        let (owner, readiness, _) =
+        let (owner, readiness, ..) =
             worker_attempt_snapshot(registry, &key).expect("replaced");
         assert_eq!(owner, second, "the entry names the successor");
         assert!(
@@ -406,7 +406,7 @@ mod owner_checked_readiness_tests {
             "the stale publish changed nothing: no readiness A never published"
         );
         publish(registry, second, &key, WorkerReadinessState::Busy);
-        let (owner, readiness, _) =
+        let (owner, readiness, ..) =
             worker_attempt_snapshot(registry, &key).expect("replaced");
         assert_eq!(owner, second, "the entry still names the successor");
         assert!(

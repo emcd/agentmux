@@ -29,9 +29,9 @@
 //! acquisition, because no waiter path has anything to do after the first
 //! except read through the clone it already holds.
 //!
-//! Gated with the Pty feature: Pty is the only transport that records here
-//! today (the one whose worker unregisters on construction failure), and an
-//! unused contract in every other build would be dead code.
+//! Shared by every bring-up path whose worker unregisters on
+//! construction failure — Pty and the supervised wire election —
+//! so the machinery is not feature-gated with any one transport.
 
 use std::sync::{Arc, Mutex, atomic::AtomicUsize};
 
@@ -48,13 +48,11 @@ use super::registry::{
 /// that adopted or elected the attempt. Stored in the registry entry and
 /// cloned out under the workers lock; waiters never touch it through any
 /// other path.
-#[cfg(feature = "pty")]
 #[derive(Debug, Default)]
 pub(in crate::relay) struct AttemptCompletion {
     cause: Mutex<Option<WorkerFailureReason>>,
 }
 
-#[cfg(feature = "pty")]
 impl AttemptCompletion {
     fn record(&self, failure: WorkerFailureReason) {
         if let Ok(mut cause) = self.cause.lock() {
@@ -86,7 +84,6 @@ impl AttemptCompletion {
 /// record was skipped is unobservable by design. Recording twice for one
 /// attempt overwrites: a worker builds once per attempt, so a second
 /// record can only restate.
-#[cfg(feature = "pty")]
 pub(in crate::relay::delivery) fn record_construction_error(
     registry: &AsyncDeliveryRegistry,
     key: &AsyncWorkerKey,
@@ -110,7 +107,6 @@ pub(in crate::relay::delivery) fn record_construction_error(
 /// unregister can land between seeing the entry and naming the attempt —
 /// the lookup race this replaces is unrepresentable rather than merely
 /// unlikely.
-#[cfg(feature = "pty")]
 pub(in crate::relay::delivery) fn adopt_registered_attempt(
     registry: &AsyncDeliveryRegistry,
     key: &AsyncWorkerKey,
@@ -128,14 +124,18 @@ pub(in crate::relay::delivery) fn adopt_registered_attempt(
 /// coherent observation the serving decision reads. A stop landing after
 /// the snapshot is a later event, not a misattribution; an entry already
 /// stopping at the snapshot is never reported serving.
-#[cfg(feature = "pty")]
 pub(in crate::relay::delivery) fn worker_attempt_snapshot(
     registry: &AsyncDeliveryRegistry,
     key: &AsyncWorkerKey,
-) -> Option<(WorkerOwner, Option<WorkerReadinessState>, bool)> {
+) -> Option<(WorkerOwner, Option<WorkerReadinessState>, bool, bool)> {
     let workers = registry.workers.lock().ok()?;
     let entry = workers.get(key)?;
-    Some((entry.owner, entry.readiness, entry.stopping))
+    Some((
+        entry.owner,
+        entry.readiness,
+        entry.stopping,
+        entry.wire_output_view.is_some(),
+    ))
 }
 
 /// The outcome of a Pty bring-up election: either this pass installed the
@@ -147,7 +147,6 @@ pub(in crate::relay::delivery) fn worker_attempt_snapshot(
 /// winner records and unregisters before the loser polls. No second
 /// acquisition, no cache, and no misattribution: the waiter names exactly
 /// the attempt it observed.
-#[cfg(feature = "pty")]
 #[derive(Debug)]
 pub(in crate::relay::delivery) enum PtyElection {
     /// This pass won: the entry is newly installed and the worker remains
@@ -179,7 +178,6 @@ pub(in crate::relay::delivery) enum PtyElection {
 /// nothing to purge afterwards: each attempt carries its own handle in its
 /// own entry. Replaces `register_worker_if_absent` for the Pty bring-up
 /// path only; the ACP and lazy-Direct paths keep the shared election.
-#[cfg(feature = "pty")]
 pub(in crate::relay::delivery) fn elect_pty_attempt(
     registry: &AsyncDeliveryRegistry,
     key: AsyncWorkerKey,
@@ -218,7 +216,6 @@ pub(in crate::relay::delivery) fn elect_pty_attempt(
             stopping: false,
             fail_stopped: false,
             consumer_generation: None,
-            #[cfg(feature = "pty")]
             completion: completion.clone(),
         },
     );
@@ -643,7 +640,7 @@ mod snapshot_attribution_tests {
             key.target_session.as_str(),
             WorkerReadinessState::Available,
         );
-        let (owner, readiness, stopping) =
+        let (owner, readiness, stopping, wire_view) =
             worker_attempt_snapshot(registry, &key).expect("registered");
         assert_eq!(owner, first, "readiness is attributed to A");
         assert!(
@@ -651,11 +648,12 @@ mod snapshot_attribution_tests {
             "A serving is observable in the same snapshot"
         );
         assert!(!stopping, "a fresh registration is not stopping");
+        assert!(!wire_view, "a fresh registration has no wire view");
         // Replacement: the snapshot moves owner and readiness together —
         // never A's owner with B's readiness or vice versa.
         unregister_worker(&delivery, registry, &key, first);
         let second = install(registry, &key);
-        let (owner, readiness, stopping) =
+        let (owner, readiness, stopping, ..) =
             worker_attempt_snapshot(registry, &key).expect("re-registered");
         assert_eq!(owner, second, "the snapshot follows the replacement");
         assert!(!stopping, "the replacement is not stopping either");

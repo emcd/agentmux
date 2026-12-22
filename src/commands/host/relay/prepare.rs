@@ -607,6 +607,7 @@ pub(super) fn host_selected_bundle(
             delivery,
             &roots.configuration_roots,
             &paths.bundle_name,
+            paths.runtime_directory.as_path(),
         )
     {
         return (

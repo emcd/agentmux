@@ -30,7 +30,8 @@ use crate::relay::delivery::context::OwnershipClaim;
 #[cfg(feature = "pty")]
 use crate::relay::delivery::initialize_pty_target_for_startup;
 use crate::relay::delivery::{
-    initialize_acp_target_for_startup, stop_workers_for_bundle,
+    initialize_acp_target_for_startup,
+    initialize_supervised_target_for_startup, stop_workers_for_bundle,
     wait_for_bundle_workers_stopped,
 };
 use crate::tmux::lifecycle::{
@@ -306,10 +307,29 @@ pub(super) fn register_configured_bundle(
     delivery: &Arc<DeliveryContext>,
     configuration_roots: &ConfigurationRoots,
     bundle_name: &str,
+    runtime_directory: &Path,
 ) -> Result<(), RelayError> {
     let bundle = load_bundle_configuration(configuration_roots, bundle_name)
         .map_err(map_config)?;
-    register_configured_bundle_principals(delivery, &bundle)
+    register_configured_bundle_principals(delivery, &bundle)?;
+    // Process-only hosting starts no transports: a supervised
+    // member's election is genuinely scheduled for its first send
+    // on this path, so it is inscribed deferred (visible in
+    // `list` with `ready = false`, never silently absent and
+    // never a failure). A later `up`/startup pass serves the
+    // member and clears the inscription.
+    for member in &bundle.members {
+        if member.adapter.is_some() {
+            delivery.mark_member_deferred_for(
+                bundle_name,
+                runtime_directory,
+                member.id.as_str(),
+                "process-only host registers shells without starting \
+                 transports; supervised election runs on first send",
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Reconciles `bundle`'s configured sessions against tmux state and reports what
@@ -339,7 +359,7 @@ pub(super) fn reconcile_loaded_bundle(
     // configured legacy sessions: their payloads live on the
     // adapter's private socket, so any pre-existing relay-socket
     // session for them is stale-owned custody and prunes below
-    // before first-send election starts the replacement.
+    // before the eager election starts the replacement.
     // A custody-retained member (unproven supervised
     // cessation parked in recovery) is likewise excluded even
     // after a profile change removed its registration: its
@@ -545,22 +565,19 @@ pub(super) fn reconcile_loaded_bundle(
     // Counting creations instead would call a bundle healthy on the strength of
     // `new-session` returning, and would report a target `up` never tried to
     // start as one that failed.
-    // Supervised members are excluded from eager bring-up:
-    // their worker (and adapter) elects on first send through
-    // the same generation build every other target uses, so
-    // exactly one payload owner ever starts for them. They are
-    // neither failed nor counted ready here — readiness arrives
-    // with their first election.
+    // Supervised members come through this same pass:
+    // `startup_member`'s supervised-first arm elects their worker
+    // eagerly (the eager start IS the election — the normal worker
+    // a first send would elect, started at host time), so exactly
+    // one payload owner starts for them and `list` availability
+    // reflects a serving adapter session before any send.
+    // Supervised ownership is a legacy-exclusion there, never a
+    // reason to skip supervised reconciliation or evidence of
+    // readiness: a custody-retained member re-enters through the
+    // retained host, and an adapter-less member under unproven
+    // supervised custody is blocked with a typed failure below.
     let pending = members
         .iter()
-        .filter(|member| member.adapter.is_none())
-        .filter(|member| {
-            !delivery.has_supervised_ownership_for(
-                &bundle.bundle_name,
-                runtime_directory,
-                &member.id,
-            )
-        })
         .filter(|member| {
             !report
                 .failed_startups
@@ -712,19 +729,46 @@ fn startup_member(
     member: &BundleMember,
     choices_pending_max: usize,
 ) -> Result<(), (String, String, Option<serde_json::Value>)> {
-    // Supervised members never start through legacy bring-up
-    // paths (tmux session creation, ACP bootstrap, pty election
-    // would each spawn a second payload owner beside the wire
-    // election). Deferred to first-send election, which builds
-    // host + wire transport exclusively.
-    if member.adapter.is_some()
-        || delivery.has_supervised_ownership_for(
+    // Supervised members start through the supervised arm FIRST,
+    // before any session-kind branch: eager election of the normal
+    // worker (host + wire transport exclusively — never a legacy
+    // tmux session, ACP bootstrap, or in-process Pty beside it).
+    // The arm owns failure accounting: a missing executable, bind
+    // refusal, or deadline is a typed startup failure, and a
+    // custody-retained host re-enters through the same build.
+    // Supervised ownership is never consulted here — it is a
+    // legacy exclusion (below), not readiness evidence and not a
+    // reason to skip.
+    if member.adapter.is_some() {
+        return initialize_supervised_target_for_startup(
+            delivery,
             bundle_name,
             runtime_directory,
-            &member.id,
-        )
-    {
-        return Ok(());
+            member,
+            choices_pending_max,
+        );
+    }
+    // An adapter-less member under supervised ownership is under
+    // unproven supervised cessation retained in recovery custody
+    // (its profile lost the registration while custody held):
+    // blocked, not ready — a typed failed-stop in failure
+    // accounting, never a silent skip and never a deferral. The
+    // legacy arms below must not create a payload beside the
+    // possibly-live predecessor.
+    if delivery.has_supervised_ownership_for(
+        bundle_name,
+        runtime_directory,
+        &member.id,
+    ) {
+        return Err((
+            "relay.supervised_failed_stop".to_string(),
+            "supervised cessation unproven and retained in recovery \
+             custody; member blocked until recovery retire proves cessation"
+                .to_string(),
+            Some(json!({
+                "target_session": member.id,
+            })),
+        ));
     }
     match &member.target {
         TargetConfiguration::Tmux(_) => {
@@ -835,6 +879,14 @@ fn startup_members(
                     runtime_directory,
                     member.id.as_str(),
                 )?;
+                // Serving now: any deferred first-send inscription
+                // (the process-only host path) is discharged by this
+                // election, so `list` stops reporting the deferral.
+                delivery.clear_member_deferred_for(
+                    bundle_name,
+                    runtime_directory,
+                    member.id.as_str(),
+                );
                 ready_session_count += 1;
             },
             Err(error) => {
@@ -853,10 +905,22 @@ fn startup_loaded_bundle(
 ) -> Result<BundleStartupReport, RelayError> {
     let runtime_directory = paths.runtime_directory.as_path();
     let tmux_socket = paths.tmux_socket.as_path();
+    // The legacy keep set, aligned with reconcile's: supervised
+    // members and custody-held members are not configured legacy
+    // sessions — a relay-socket session under their names is
+    // stale-owned custody and prunes below, before any election.
     let configured_tmux_sessions = bundle
         .members
         .iter()
         .filter(|member| matches!(member.target, TargetConfiguration::Tmux(_)))
+        .filter(|member| member.adapter.is_none())
+        .filter(|member| {
+            !delivery.has_supervised_ownership_for(
+                &bundle.bundle_name,
+                runtime_directory,
+                &member.id,
+            )
+        })
         .map(|member| member.id.clone())
         .collect::<HashSet<_>>();
 
@@ -916,65 +980,5 @@ fn startup_timestamp() -> String {
 }
 
 #[cfg(test)]
-mod settle_tests {
-    use std::path::Path;
-    use std::sync::Arc;
-
-    use super::*;
-    use crate::relay::delivery::context::OwnershipClaim;
-
-    #[test]
-    fn uncertain_post_spawn_settlement_keeps_claim() {
-        let delivery = Arc::new(DeliveryContext::new(Default::default()));
-        let runtime = Path::new("/tmp");
-        let OwnershipClaim::Attempt(token) =
-            delivery.claim_legacy_ownership_for("ns", runtime, "alpha")
-        else {
-            panic!("legacy attempt acquired");
-        };
-        settle_legacy_attempt(
-            &delivery,
-            "ns",
-            runtime,
-            "alpha",
-            token,
-            CreationStage::UncertainPostSpawn,
-            Path::new("/tmp/nonexistent-tmux.sock"),
-        );
-        // Custody committed, not released: a supervised claim is
-        // still denied and a legacy re-claim observes committed
-        // custody (not a fresh attempt).
-        assert_eq!(
-            delivery.claim_legacy_ownership_for("ns", runtime, "alpha"),
-            OwnershipClaim::Committed
-        );
-    }
-
-    #[test]
-    fn pre_spawn_settlement_releases_attempt() {
-        let delivery = Arc::new(DeliveryContext::new(Default::default()));
-        let runtime = Path::new("/tmp");
-        let OwnershipClaim::Attempt(token) =
-            delivery.claim_legacy_ownership_for("ns", runtime, "beta")
-        else {
-            panic!("legacy attempt acquired");
-        };
-        settle_legacy_attempt(
-            &delivery,
-            "ns",
-            runtime,
-            "beta",
-            token,
-            CreationStage::PreSpawn,
-            Path::new("/tmp/nonexistent-tmux.sock"),
-        );
-        // Released: the next legacy claim is a fresh attempt,
-        // not committed custody and not the stale token.
-        match delivery.claim_legacy_ownership_for("ns", runtime, "beta") {
-            OwnershipClaim::Attempt(fresh) => assert_ne!(fresh, token),
-            other => {
-                panic!("expected fresh attempt after release, got {other:?}")
-            },
-        }
-    }
-}
+#[path = "lifecycle_settle_tests.rs"]
+mod settle_tests;

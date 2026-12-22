@@ -206,6 +206,19 @@ pub struct DeliveryContext {
     /// can match it, so retained custody is never freed by a
     /// stale attempt's cleanup.
     pub(super) claim_counter: std::sync::atomic::AtomicU64,
+    /// Members explicitly inscribed as deferred to a first-send
+    /// election: a genuinely scheduled election (e.g. the
+    /// process-only host path, which registers shells without
+    /// starting transports), never inferred from a missing
+    /// worker or a timeout. Unreachable in normal eager hosting;
+    /// cleared when a startup pass serves the member. Read by
+    /// the `list` projection to report the member visible with
+    /// `ready = false` and a deferred status — not a failure.
+    pub(super) deferred_members: std::sync::Mutex<
+        std::collections::HashSet<
+            crate::relay::delivery::async_worker::AsyncWorkerKey,
+        >,
+    >,
 }
 
 impl DeliveryContext {
@@ -232,6 +245,9 @@ impl DeliveryContext {
                 std::collections::HashMap::new(),
             ),
             claim_counter: std::sync::atomic::AtomicU64::new(1),
+            deferred_members: std::sync::Mutex::new(
+                std::collections::HashSet::new(),
+            ),
         }
     }
 

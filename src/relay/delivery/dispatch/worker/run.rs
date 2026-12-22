@@ -19,18 +19,54 @@ use crate::relay::delivery::DeliveryContext;
 use crate::runtime::inscriptions::emit_inscription;
 use crate::runtime::signals::shutdown_requested;
 
-use super::super::super::async_worker::{AsyncWorkerKey, WorkerOwner};
+use super::super::super::async_worker::{
+    AsyncWorkerKey, WorkerOwner, clear_wire_serving_if_owner,
+    record_construction_error,
+};
 use super::super::super::fence::{FenceInProgress, FenceVerdict};
 use super::super::super::guard::GuardTrigger;
 use super::intake::take_into_mailbox;
 use super::spawn::{
     ASYNC_WORKER_POLL_INTERVAL_MS, BuiltGeneration, ConsumerGenerationStep,
-    WorkerTransportSource, build_generation, retire_supervised,
+    WorkerTransportSource, build_generation, retire_supervised, source_member,
 };
 use super::stop::{
     StopCause, abandon_target, emit_fence_verdict,
     resolve_queued_tasks_and_reclaim, shutdown_before_generation, stop_drain,
 };
+use crate::transports::WorkerFailureReason;
+
+/// Records a supervised generation-build failure into this
+/// attempt's completion, strictly before the worker unregisters.
+/// The eager bring-up prime wait holds the attempt's handle and
+/// has no queued sender to receive the failure: without this
+/// record it would find only a vanished entry and report a
+/// generic timeout instead of the typed cause (missing
+/// executable, bind refusal, wire startup error). Owner-checked
+/// inside `record_construction_error`, so a stale worker never
+/// describes its successor. Scoped to supervised sources: the
+/// Pty build records its own transport failure at construction.
+/// Returns nothing — a record that lost the teardown race is
+/// unobservable by design, and the unregister still proceeds.
+fn record_supervised_construction_failure(
+    delivery: &Arc<DeliveryContext>,
+    key: &AsyncWorkerKey,
+    owner: WorkerOwner,
+    source: &WorkerTransportSource,
+    error: &crate::relay::RelayError,
+) {
+    if source_member(source).is_some_and(|member| member.adapter.is_some()) {
+        record_construction_error(
+            delivery.async_registry(),
+            key,
+            owner,
+            WorkerFailureReason {
+                code: error.code.clone(),
+                reason: error.message.clone(),
+            },
+        );
+    }
+}
 
 pub(super) async fn run_async_delivery_worker(
     delivery: Arc<DeliveryContext>,
@@ -124,6 +160,13 @@ pub(super) async fn run_async_delivery_worker(
             // lost with the receiver: no terminal outcome, no quota release. That
             // is the accept-after-drain race `close_worker` exists to prevent on
             // the shutdown path, and this path has to close the same way.
+            // The supervised construction cause lands on the attempt
+            // completion before the unregister takes the entry, so a
+            // bring-up waiter holding the handle reads the typed
+            // failure rather than a vanished worker.
+            record_supervised_construction_failure(
+                &delivery, &key, owner, &source, &error,
+            );
             super::super::super::async_worker::unregister_worker(
                 &delivery,
                 delivery.async_registry(),
@@ -301,6 +344,21 @@ pub(super) async fn run_async_delivery_worker(
                         // transport kind by being fenced. Whatever the outgoing
                         // generation had declared and not acknowledged is resolved as
                         // part of taking the target over, and reported there.
+                        //
+                        // The outgoing generation's serving claim leaves
+                        // with it: its wire view is withdrawn before the
+                        // replacement builds, so no observer reads the
+                        // retired generation as serving across the gap.
+                        // The replacement co-publishes its own claim at
+                        // build. (No-op for adapter-less workers, which
+                        // never published one.)
+                        clear_wire_serving_if_owner(
+                            delivery.async_registry(),
+                            owner,
+                            &key.namespace,
+                            &key.runtime_directory,
+                            &key.target_session,
+                        );
                         match build_generation(
                             &delivery,
                             &key,
@@ -331,6 +389,13 @@ pub(super) async fn run_async_delivery_worker(
                                 // is there: while the entry is live a send can land
                                 // between the drain observing empty and the entry
                                 // going, and it would be lost with the receiver.
+                                // Same supervised-cause record as the
+                                // first-generation failure above, landed
+                                // before this unregister for the same
+                                // waiter reason.
+                                record_supervised_construction_failure(
+                                    &delivery, &key, owner, &source, &error,
+                                );
                                 super::super::super::async_worker::unregister_worker(&delivery, delivery.async_registry(), &key, owner);
                                 abandon_target(
                                     &delivery,
