@@ -265,6 +265,7 @@ fn build_terminal_outcome_receipt(
         // A receipt bypasses admission entirely: nothing was accepted for it, so
         // it holds no reservation and stays reportable on its own terms.
         admitted: false,
+        pending_slot: None,
         // Relay/system origin (`relay@RELAY`), not a peer principal.
         sender_namespace: RELAY_NAMESPACE.to_string(),
         sender: relay_system_sender_member(),
@@ -568,6 +569,7 @@ mod tests {
         let task = AsyncDeliveryTask {
             // Test fixture: constructed directly, never admitted.
             admitted: false,
+            pending_slot: None,
             bundle: BundleConfiguration {
                 schema_version: SCHEMA_VERSION.to_string(),
                 bundle_name: target_namespace.to_string(),
@@ -719,6 +721,7 @@ mod receipt_non_recursion_tests {
         let task = AsyncDeliveryTask {
             // Test fixture: constructed directly, never admitted.
             admitted: false,
+            pending_slot: None,
             bundle: BundleConfiguration {
                 schema_version: SCHEMA_VERSION.to_string(),
                 bundle_name: sender_namespace.to_string(),

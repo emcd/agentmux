@@ -257,7 +257,7 @@ pub(in crate::relay::delivery) enum WorkerDispatch {
 pub(in crate::relay::delivery) fn try_existing_worker(
     registry: &AsyncDeliveryRegistry,
     key: &AsyncWorkerKey,
-    task: AsyncDeliveryTask,
+    mut task: AsyncDeliveryTask,
 ) -> Result<WorkerDispatch, RelayError> {
     let mut workers = registry.workers.lock().map_err(|_| {
         relay_error(
@@ -291,11 +291,22 @@ pub(in crate::relay::delivery) fn try_existing_worker(
                 })),
             ));
         }
+        if worker.bounded_acp_queue {
+            // The slot travels with the task: the ledger-resolved
+            // reporting funnel releases it at the terminal
+            // transition (see `report_resolved_member`), so the
+            // bound counts in-flight work, not lifetime sends.
+            task.pending_slot = Some(worker.pending.clone());
+        }
         match worker.sender.send(task) {
             Ok(()) => return Ok(WorkerDispatch::Accepted),
-            Err(SendError(returned)) => {
+            Err(SendError(mut returned)) => {
                 if worker.bounded_acp_queue {
                     release_pending_slot(worker.pending.as_ref());
+                    // Released here: the carried slot must not be
+                    // released a second time by any later path this
+                    // returned task may take.
+                    returned.pending_slot = None;
                 }
                 workers.remove(key);
                 return Ok(WorkerDispatch::Dropped(returned));

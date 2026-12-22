@@ -131,6 +131,16 @@ pub(super) struct AsyncDeliveryTask {
     /// bypasses admission — terminal-outcome receipts above all — leaves it
     /// false and therefore stays reportable.
     pub(super) admitted: bool,
+    /// The bounded-queue pending slot this task reserved at enqueue
+    /// (`Some` only when the target worker's queue is bounded — ACP
+    /// session types), carried so the slot is released exactly once,
+    /// at the terminal transition that resolves the member through
+    /// the ledger. Refusal/shutdown paths that never reach the
+    /// ledger release through their existing explicit sites instead
+    /// (and clear nothing here — they do not report through the
+    /// resolved-member funnel).
+    pub(super) pending_slot:
+        Option<std::sync::Arc<std::sync::atomic::AtomicUsize>>,
     /// Return route to the original sender for a terminal-outcome receipt: the
     /// sender's real bundle member (its true transport) and runtime directory,
     /// resolved from the sender's HOME bundle at send time. `None` for a

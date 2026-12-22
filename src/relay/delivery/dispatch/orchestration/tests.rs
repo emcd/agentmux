@@ -106,6 +106,7 @@ mod closing_drop_tests {
         let task = AsyncDeliveryTask {
             // Test fixture: constructed directly, never admitted.
             admitted: false,
+            pending_slot: None,
             bundle: BundleConfiguration {
                 schema_version: SCHEMA_VERSION.to_string(),
                 bundle_name: target_namespace.to_string(),
@@ -210,6 +211,7 @@ mod lazy_queue_tests {
         let send = |index: usize| AsyncDeliveryTask {
             // Test fixture: constructed directly, never admitted.
             admitted: false,
+            pending_slot: None,
             bundle: BundleConfiguration {
                 schema_version: SCHEMA_VERSION.to_string(),
                 bundle_name: target_namespace.to_string(),

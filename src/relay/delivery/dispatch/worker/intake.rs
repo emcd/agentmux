@@ -34,9 +34,10 @@ use super::super::payload::{
 /// Builds one task's payload, stamps it once, and enqueues it into its target's
 /// mailbox.
 ///
-/// The pending slot travels with the entry: it is released at the terminal
-/// transition, which for an enqueued entry is its acknowledgment. It is released
-/// here only on the two paths where no entry exists to release it later.
+/// The pending slot travels with the task: it is released at the terminal
+/// transition, which for an enqueued entry is its acknowledgment (the
+/// resolved-member reporting funnel). It is released here only on the two
+/// paths where no entry exists to release it later.
 pub(super) fn take_into_mailbox(
     delivery: &Arc<DeliveryContext>,
     task: AsyncDeliveryTask,

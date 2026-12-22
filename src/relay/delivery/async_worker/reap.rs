@@ -256,6 +256,7 @@ mod worker_reap_tests {
     fn queued_task(message_id: &str) -> crate::relay::AsyncDeliveryTask {
         crate::relay::AsyncDeliveryTask {
             admitted: true,
+            pending_slot: None,
             bundle: crate::configuration::BundleConfiguration {
                 schema_version: crate::configuration::BUNDLE_SCHEMA_VERSION
                     .to_string(),
