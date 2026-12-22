@@ -16,7 +16,6 @@ use crate::configuration::{BundleMember, TargetConfiguration};
 use super::super::super::{AsyncDeliveryTask, RelayError};
 use crate::acp::state::ACP_STARTUP_PRIME_TIMEOUT_MS;
 
-#[cfg(feature = "pty")]
 use super::super::async_worker::{
     PtyElection, adopt_registered_attempt, elect_pty_attempt,
     worker_attempt_snapshot,
@@ -27,11 +26,12 @@ use super::super::async_worker::{
 #[cfg(feature = "pty")]
 use super::worker::PtyWorkerBootstrap;
 use super::worker::{
-    AcpWorkerBootstrap, WorkerTransportContext, WorkerTransportSource,
-    spawn_async_delivery_worker,
+    AcpWorkerBootstrap, SupervisedWorkerBootstrap, WorkerTransportContext,
+    WorkerTransportSource, spawn_async_delivery_worker,
 };
 use crate::relay::delivery::DeliveryContext;
 use crate::runtime::signals::shutdown_requested;
+use crate::transports::build_supervisor_config;
 use crate::transports::{WorkerFailureReason, WorkerReadinessState};
 
 pub(in crate::relay) fn wait_for_async_delivery_shutdown(
@@ -357,34 +357,65 @@ pub(in crate::relay) fn initialize_pty_target_for_startup(
             },
         }
     }
-    // Prime wait: registration alone must not report ready. The waiter
-    // holds the waited attempt's completion handle, so concurrent waiters
-    // observe one immutable result, a replacement attempt's records can
-    // never describe this one, and no purge or unregister can blind a
-    // waiter that has not yet polled. (`acp_readiness_is_ready` is reused
-    // for the serving predicate; the name is ACP-specific, the
-    // `Available | Busy` acceptance is transport-neutral — the same set
-    // `list` reports.)
-    //
-    // Poll order per pass: superseded attempt first (adopt the successor,
-    // or fail the vanished one), then serving, then the attempt's recorded
-    // cause, then the deadline. Serving is read from the same atomic
-    // snapshot as the owner, so a serving observation is always attributed
-    // to the worker that produced it — never another worker's
-    // target-scoped readiness treated as the waited attempt's result.
-    // Serving precedes the recorded cause on purpose: a worker that serves
-    // is definitionally not described by a failure record. The transport's
-    // own code is preferred only when attributable to the waited attempt;
-    // every other exit carries honest phase details instead.
-    let deadline =
-        Instant::now() + Duration::from_millis(PTY_STARTUP_PRIME_TIMEOUT_MS);
+    wait_for_attempt_ready(
+        delivery,
+        registry,
+        &key,
+        waited,
+        target_member.id.as_str(),
+        "Pty",
+        "runtime_pty_startup_failed",
+        "runtime_pty_unavailable",
+        "runtime_pty_failed_stop",
+        PTY_STARTUP_PRIME_TIMEOUT_MS,
+        false,
+    )
+}
+
+/// The bounded prime wait shared by the Pty and supervised
+/// bring-up paths: registration alone must not report ready.
+/// The waiter holds the waited attempt's completion handle, so
+/// concurrent waiters observe one immutable result, a
+/// replacement attempt's records can never describe this one,
+/// and no purge or unregister can blind a waiter that has not
+/// yet polled. (`acp_readiness_is_ready` is reused for the
+/// serving predicate; the name is ACP-specific, the
+/// `Available | Busy` acceptance is transport-neutral — the
+/// same set `list` reports.)
+///
+/// Poll order per pass: superseded attempt first (adopt the
+/// successor, or fail the vanished one), then serving, then the
+/// attempt's recorded cause, then the deadline. Serving is read
+/// from the same atomic snapshot as the owner, so a serving
+/// observation is always attributed to the worker that produced
+/// it. `require_wire_view` is the supervised conjunct: a legacy
+/// or mismatched worker serving without a published wire view
+/// is never adopted as matching, however ready it reports.
+#[allow(clippy::too_many_arguments)]
+fn wait_for_attempt_ready(
+    delivery: &Arc<DeliveryContext>,
+    registry: &super::super::async_worker::AsyncDeliveryRegistry,
+    key: &super::super::async_worker::AsyncWorkerKey,
+    mut waited: Option<(
+        super::super::async_worker::WorkerOwner,
+        std::sync::Arc<super::super::async_worker::AttemptCompletion>,
+    )>,
+    target_session: &str,
+    transport_label: &str,
+    unregistered_code: &str,
+    unavailable_code: &str,
+    fail_stopped_code: &str,
+    timeout_ms: u64,
+    require_wire_view: bool,
+) -> Result<(), (String, String, Option<serde_json::Value>)> {
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
     // A stop signalled after a valid ready observation is a later event;
     // an entry already stopping at a snapshot is never reported serving.
     loop {
         if shutdown_requested() || delivery.is_shutting_down() {
             return Err(startup_interrupted_error(
-                target_member.id.as_str(),
-                "Pty",
+                target_session,
+                transport_label,
             ));
         }
         #[cfg(all(test, feature = "pty"))]
@@ -392,12 +423,12 @@ pub(in crate::relay) fn initialize_pty_target_for_startup(
         // One acquisition covers owner, readiness, and stopping together:
         // check below and the supersession check above read the same
         // snapshot, so neither can describe a worker the other did not see.
-        let snapshot = worker_attempt_snapshot(registry, &key);
+        let snapshot = worker_attempt_snapshot(registry, key);
         let current = snapshot.as_ref().map(|(owner, ..)| *owner);
         let waited_owner = waited.as_ref().map(|(owner, _)| *owner);
         if current != waited_owner {
             if let Some((owner, completion)) =
-                adopt_registered_attempt(registry, &key)
+                adopt_registered_attempt(registry, key)
             {
                 // Superseded: another election replaced the waited attempt.
                 // Adopt the successor — owner and handle together, under
@@ -417,10 +448,12 @@ pub(in crate::relay) fn initialize_pty_target_for_startup(
             {
                 return Err(startup_failure_error(
                     Some(recorded),
-                    "runtime_pty_startup_failed",
-                    "Pty worker unregistered during startup",
+                    unregistered_code,
+                    &format!(
+                        "{transport_label} worker unregistered during startup"
+                    ),
                     json!({
-                        "target_session": target_member.id,
+                        "target_session": target_session.to_string(),
                     }),
                 ));
             }
@@ -435,10 +468,12 @@ pub(in crate::relay) fn initialize_pty_target_for_startup(
                     return Err(startup_failure_error(
                         None,
                         "runtime_startup_failed",
-                        "Pty worker vanished before adoption during startup",
+                        &format!(
+                            "{transport_label} worker vanished before adoption during startup"
+                        ),
                         json!({
-                            "target_session": target_member.id,
-                            "timeout_ms": PTY_STARTUP_PRIME_TIMEOUT_MS,
+                            "target_session": target_session.to_string(),
+                            "timeout_ms": timeout_ms,
                         }),
                     ));
                 }
@@ -449,27 +484,50 @@ pub(in crate::relay) fn initialize_pty_target_for_startup(
                 waited
                     .as_ref()
                     .and_then(|(_, completion)| completion.read()),
-                "runtime_pty_startup_failed",
-                "Pty worker unregistered during startup",
+                unregistered_code,
+                &format!(
+                    "{transport_label} worker unregistered during startup"
+                ),
                 json!({
-                    "target_session": target_member.id,
+                    "target_session": target_session.to_string(),
                 }),
             ));
         }
-        let readiness = snapshot.and_then(|(_, readiness, _)| readiness);
-        let stopping = snapshot
-            .as_ref()
-            .map(|(_, _, stopping)| *stopping)
-            .unwrap_or(false);
-        if super::super::async_worker::acp_readiness_is_ready(readiness)
-            && !stopping
-        {
+        let observation =
+            snapshot.as_ref().map(|(_, observation)| *observation);
+        let readiness =
+            observation.and_then(|observation| observation.readiness);
+        // The one serving predicate, shared with `list` including
+        // its closing and fail-stopped exclusions: a fail-stopped
+        // owner never satisfies startup, however ready it last
+        // reported.
+        if observation.is_some_and(|observation| {
+            observation.is_serving(require_wire_view)
+        }) {
             // A serving worker is definitionally not described by a failure
             // record, and a new entry carries a fresh handle anyway: there
             // is no stale state to clear. Eligibility was rechecked on this
             // same snapshot, so a stopping entry is never reported serving
             // no matter when the stop landed relative to this poll.
             return Ok(());
+        }
+        // A fail-stopped waited attempt ends the wait promptly with
+        // its typed code: the entry is retained precisely so no
+        // replacement is admitted, and waiting it out would only
+        // trade this answer for a generic timeout.
+        if observation.is_some_and(|observation| observation.fail_stopped) {
+            return Err(startup_failure_error(
+                waited
+                    .as_ref()
+                    .and_then(|(_, completion)| completion.read()),
+                fail_stopped_code,
+                &format!(
+                    "{transport_label} worker fail-stopped during startup"
+                ),
+                json!({
+                    "target_session": target_session.to_string(),
+                }),
+            ));
         }
         // An Unavailable observation for the waited attempt ends the wait.
         // A recorded cause wins: construction records before it publishes
@@ -484,19 +542,23 @@ pub(in crate::relay) fn initialize_pty_target_for_startup(
             {
                 return Err(startup_failure_error(
                     Some(recorded),
-                    "runtime_pty_startup_failed",
-                    "Pty worker reported Unavailable during startup",
+                    unregistered_code,
+                    &format!(
+                        "{transport_label} worker reported Unavailable during startup"
+                    ),
                     json!({
-                        "target_session": target_member.id,
+                        "target_session": target_session.to_string(),
                     }),
                 ));
             }
             return Err(startup_failure_error(
                 None,
-                "runtime_pty_unavailable",
-                "Pty worker reported Unavailable during startup",
+                unavailable_code,
+                &format!(
+                    "{transport_label} worker reported Unavailable during startup"
+                ),
                 json!({
-                    "target_session": target_member.id,
+                    "target_session": target_session.to_string(),
                     "last_readiness": format!("{readiness:?}"),
                 }),
             ));
@@ -506,10 +568,12 @@ pub(in crate::relay) fn initialize_pty_target_for_startup(
         {
             return Err(startup_failure_error(
                 Some(recorded),
-                "runtime_pty_startup_failed",
-                "Pty worker unregistered during startup",
+                unregistered_code,
+                &format!(
+                    "{transport_label} worker unregistered during startup"
+                ),
                 json!({
-                    "target_session": target_member.id,
+                    "target_session": target_session.to_string(),
                 }),
             ));
         }
@@ -517,11 +581,13 @@ pub(in crate::relay) fn initialize_pty_target_for_startup(
             if readiness == Some(WorkerReadinessState::Unavailable) {
                 return Err(startup_failure_error(
                     None,
-                    "runtime_pty_unavailable",
-                    "Pty worker reported Unavailable during startup",
+                    unavailable_code,
+                    &format!(
+                        "{transport_label} worker reported Unavailable during startup"
+                    ),
                     json!({
-                        "target_session": target_member.id,
-                        "timeout_ms": PTY_STARTUP_PRIME_TIMEOUT_MS,
+                        "target_session": target_session.to_string(),
+                        "timeout_ms": timeout_ms,
                         "last_readiness": format!("{readiness:?}"),
                     }),
                 ));
@@ -529,16 +595,181 @@ pub(in crate::relay) fn initialize_pty_target_for_startup(
             return Err(startup_failure_error(
                 None,
                 "runtime_startup_failed",
-                "Pty worker did not become ready during startup",
+                &format!(
+                    "{transport_label} worker did not become ready during startup"
+                ),
                 json!({
-                    "target_session": target_member.id,
-                    "timeout_ms": PTY_STARTUP_PRIME_TIMEOUT_MS,
+                    "target_session": target_session.to_string(),
+                    "timeout_ms": timeout_ms,
                     "last_readiness": format!("{readiness:?}"),
                 }),
             ));
         }
         thread::sleep(Duration::from_millis(25));
     }
+}
+
+/// Eagerly elects a supervised (adapter-registered) target's delivery
+/// worker at bundle bring-up.
+///
+/// The eager start IS the election: the worker elected here is the
+/// normal worker a first send would elect — same registry key, same
+/// generation build, same single-owner claim taken inside
+/// `launch_or_admit_supervised` after generation issuance — started
+/// at host time from the resolved member and the startup pass's
+/// actual `choices_pending_max`, with no synthetic send and no
+/// separate host construction. Whichever site wins the registry
+/// election (bring-up here, or a first delivery racing it) owns the
+/// target's only worker; the loser adopts the winner's attempt and
+/// waits on it, exactly as the Pty path does. Adapter-less and
+/// legacy-held definitions are never bridged: the supervised
+/// generation build remains the only path that launches the
+/// adapter, and no legacy ACP/bootstrap, bundle-tmux, or in-process
+/// Pty construction runs for these members.
+///
+/// Serving means the shared prime-wait predicate plus a published
+/// wire view (`wait_for_attempt_ready` with `require_wire_view`):
+/// a same-key worker from an older definition that reports ready
+/// without a wire view is never adopted as matching. Every failure
+/// — missing executable/configuration (surfaced while resolving
+/// the supervisor bound below), bind refusal, wire startup error,
+/// vanished worker, deadline expiry — is a typed visible startup
+/// failure for this attempt, never a deferral: the construction
+/// cause the worker recorded on its attempt completion (before it
+/// unregisters) is what the wait reports.
+pub(in crate::relay) fn initialize_supervised_target_for_startup(
+    delivery: &Arc<DeliveryContext>,
+    namespace: &str,
+    runtime_directory: &std::path::Path,
+    target_member: &BundleMember,
+    choices_pending_max: usize,
+) -> Result<bool, (String, String, Option<serde_json::Value>)> {
+    if target_member.adapter.is_none() {
+        return Ok(false);
+    }
+    // Checked before the worker is created, not only while waiting on it:
+    // starting a target means spawning an adapter process, and a relay on
+    // its way out has no use for one.
+    if shutdown_requested() || delivery.is_shutting_down() {
+        return Err(startup_interrupted_error(
+            target_member.id.as_str(),
+            "supervised adapter",
+        ));
+    }
+    // The wait bound is supervisor-aligned, not the Pty bound by
+    // accident: the configured handshake timeout (the launch-and-bind
+    // budget the worker itself will spend) plus the prime-wait slack
+    // the ACP handshake precedent allows (10s). Resolving the
+    // supervisor configuration here also surfaces a missing
+    // executable or configuration error as this attempt's typed
+    // startup failure before any worker exists to elect.
+    let config = build_supervisor_config(target_member).map_err(|error| {
+        (
+            error.code.clone(),
+            error.reason.clone(),
+            Some(json!({
+                "target_session": target_member.id,
+                "code": error.code,
+                "details": error.details,
+            })),
+        )
+    })?;
+    let timeout_ms =
+        config.handshake_timeout_ms + ACP_STARTUP_PRIME_TIMEOUT_MS;
+    let key = super::super::async_worker::build_worker_key(
+        namespace,
+        runtime_directory,
+        target_member.id.as_str(),
+    );
+    let registry = delivery.async_registry();
+    // Same draining-entry guard as the ACP/Pty paths: a worker on its
+    // way out must never be adopted as this target's live one.
+    if super::super::async_worker::worker_stop_requested(registry, &key) {
+        return Err((
+            "runtime_startup_failed".to_string(),
+            "supervised worker from the previous definition is still \
+             stopping"
+                .to_string(),
+            Some(json!({
+                "target_session": target_member.id,
+            })),
+        ));
+    }
+    let mut waited = adopt_registered_attempt(registry, &key);
+    // Whether THIS pass elected the worker (vs adopting one a
+    // concurrent election already installed): the reconcile
+    // `changed` accounting distinguishes a new election from an
+    // adoption, so a first `up` after a held host reports hosted
+    // while a repeated `up` over the serving worker reports
+    // skipped.
+    let mut newly_elected = false;
+    if waited.is_none() {
+        let (sender, receiver) =
+            tokio_mpsc::unbounded_channel::<AsyncDeliveryTask>();
+        let pending =
+            std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let bootstrap = SupervisedWorkerBootstrap {
+            namespace: namespace.to_string(),
+            runtime_directory: runtime_directory.to_path_buf(),
+            target_member: target_member.clone(),
+            choices_pending_max,
+        };
+        match elect_pty_attempt(
+            registry,
+            key.clone(),
+            sender,
+            pending.clone(),
+            // The queue bound is the target KIND's property, selected
+            // from the resolved member: ACP session types keep the
+            // bounded pending queue (`ACP_PENDING_MAX` +
+            // `runtime_acp_queue_full`) exactly as the ACP startup
+            // election installs it, whatever profile/adapter carries
+            // the ACP session; terminal kinds stay unbounded. Passing
+            // `false` unconditionally here silently disabled the ACP
+            // admission bound for every supervised ACP member.
+            matches!(target_member.target, TargetConfiguration::Acp(_)),
+        )
+        .map_err(|error| {
+            (
+                "internal_unexpected_failure".to_string(),
+                "failed to register supervised worker".to_string(),
+                Some(json!({
+                    "target_session": target_member.id,
+                    "cause": error.message,
+                })),
+            )
+        })? {
+            PtyElection::Elected { owner, completion } => {
+                spawn_async_delivery_worker(
+                    Arc::clone(delivery),
+                    key.clone(),
+                    owner,
+                    receiver,
+                    pending,
+                    WorkerTransportSource::Supervised(bootstrap),
+                );
+                waited = Some((owner, completion));
+                newly_elected = true;
+            },
+            PtyElection::Existing { owner, completion } => {
+                waited = Some((owner, completion));
+            },
+        }
+    }
+    wait_for_attempt_ready(
+        delivery,
+        registry,
+        &key,
+        waited,
+        target_member.id.as_str(),
+        "supervised adapter",
+        "runtime_supervised_startup_failed",
+        "runtime_supervised_unavailable",
+        "relay.supervised_failed_stop",
+        timeout_ms,
+        true,
+    )
+    .map(|()| newly_elected)
 }
 
 /// Reports a startup abandoned because the relay is shutting down. The

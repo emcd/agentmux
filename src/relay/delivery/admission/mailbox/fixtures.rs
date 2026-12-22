@@ -155,6 +155,7 @@ pub(super) fn task(
 ) -> Arc<crate::relay::AsyncDeliveryTask> {
     Arc::new(crate::relay::AsyncDeliveryTask {
         admitted: true,
+        pending_slot: None,
         bundle: crate::configuration::BundleConfiguration {
             schema_version: crate::configuration::BUNDLE_SCHEMA_VERSION
                 .to_string(),

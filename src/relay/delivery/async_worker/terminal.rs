@@ -225,6 +225,20 @@ pub(in crate::relay::delivery) fn report_resolved_member(
     reason_code: Option<&str>,
     reason: Option<&str>,
 ) {
+    // The bounded-queue pending slot this member reserved is
+    // released here, at the one funnel every ledger-resolved
+    // member passes through exactly once (executor ack,
+    // unreachable resolution, abandonment, generation
+    // replacement): the slot travelled with the task from
+    // reservation, so this cannot release a successor worker's
+    // counter, and the terminal transition's single-winner
+    // property makes it exactly-once. Paths that never reach
+    // the ledger (intake refusals, shutdown drains) release
+    // through their existing explicit sites and never arrive
+    // here.
+    if let Some(slot) = &member.task.pending_slot {
+        super::registry::release_pending_slot(slot.as_ref());
+    }
     let reason_code = reason_code
         .map(str::to_string)
         .unwrap_or_else(|| member.evidence.reason_code().to_string());
@@ -600,6 +614,7 @@ mod unbound_resolution_tests {
 
             let task = AsyncDeliveryTask {
                 admitted: true,
+                pending_slot: None,
                 bundle: BundleConfiguration {
                     schema_version: SCHEMA_VERSION.to_string(),
                     bundle_name: "unbound-test".to_string(),

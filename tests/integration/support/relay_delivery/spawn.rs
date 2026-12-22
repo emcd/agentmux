@@ -415,15 +415,38 @@ pub(crate) fn spawn_relay_with_fake_tmux(
 }
 
 pub(crate) fn spawn_relay_with_fake_tmux_and_env(
-    _bundle_name: &str,
+    bundle_name: &str,
     config_root: &ConfigurationRoots,
     state_root: &Path,
     inscriptions_root: &Path,
     fake_tmux_script: &Path,
     environment: &[(&str, &str)],
 ) -> RelayChildGuard {
+    spawn_relay_with_fake_tmux_and_env_and_args(
+        bundle_name,
+        config_root,
+        state_root,
+        inscriptions_root,
+        fake_tmux_script,
+        environment,
+        &[],
+    )
+}
+
+pub(crate) fn spawn_relay_with_fake_tmux_and_env_and_args(
+    _bundle_name: &str,
+    config_root: &ConfigurationRoots,
+    state_root: &Path,
+    inscriptions_root: &Path,
+    fake_tmux_script: &Path,
+    environment: &[(&str, &str)],
+    extra_args: &[&str],
+) -> RelayChildGuard {
     let mut command = Command::new(env!("CARGO_BIN_EXE_agentmux"));
     command.arg("host").arg("relay");
+    for arg in extra_args {
+        command.arg(arg);
+    }
     // One occurrence per layer, matching how the flag is declared.
     for layer in config_root.layers() {
         command.arg("--configuration-directory").arg(layer);

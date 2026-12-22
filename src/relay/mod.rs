@@ -306,11 +306,13 @@ pub fn register_configured_bundle(
     delivery: &Arc<DeliveryContext>,
     configuration_roots: &ConfigurationRoots,
     bundle_name: &str,
+    runtime_directory: &std::path::Path,
 ) -> Result<(), RelayError> {
     lifecycle::register_configured_bundle(
         delivery,
         configuration_roots,
         bundle_name,
+        runtime_directory,
     )
 }
 

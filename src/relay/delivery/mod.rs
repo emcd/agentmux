@@ -11,7 +11,8 @@ pub(in crate::relay) mod observability;
 
 pub(in crate::relay) use self::async_worker::{
     acp_session_is_ready, get_output_view, get_worker_readiness,
-    stop_workers_for_bundle, wait_for_bundle_workers_stopped,
+    stop_workers_for_bundle, supervised_session_is_ready,
+    wait_for_bundle_workers_stopped,
 };
 pub use self::choice_state::install_pending_choice_request_for_testing;
 pub(in crate::relay) use self::choice_state::{
@@ -26,5 +27,6 @@ pub use self::context::DeliveryContext;
 pub(in crate::relay) use self::dispatch::initialize_pty_target_for_startup;
 pub(in crate::relay) use self::dispatch::{
     enqueue_async_delivery, initialize_acp_target_for_startup,
+    initialize_supervised_target_for_startup,
     wait_for_async_delivery_shutdown,
 };

@@ -72,6 +72,13 @@ pub(in crate::relay::delivery::dispatch) enum WorkerTransportSource {
     Pty(PtyWorkerBootstrap),
     /// Every other target, from inputs the spawn site resolved.
     Direct(WorkerTransportContext),
+    /// Supervised (adapter-registered) targets elected at bring-up,
+    /// carrying the member and the bundle's actual
+    /// `choices_pending_max` the startup pass resolved — the same
+    /// inputs a first-send `Direct` election resolves from its task,
+    /// but sourced from configuration at host time so eager startup
+    /// needs no synthetic send to elect the worker.
+    Supervised(SupervisedWorkerBootstrap),
 }
 
 /// The construction inputs for a non-ACP transport, resolved at the spawn site.
@@ -138,6 +145,25 @@ pub(in crate::relay::delivery::dispatch) struct PtyWorkerBootstrap {
     pub(in crate::relay::delivery::dispatch) runtime_directory:
         std::path::PathBuf,
     pub(in crate::relay::delivery::dispatch) target_member: BundleMember,
+}
+
+/// The construction inputs for a supervised target elected at
+/// bring-up, resolved from the configured member and the startup
+/// pass's authorization context rather than from whichever
+/// delivery task happens to arrive first. Carries the actual
+/// per-bundle `choices_pending_max` (the startup pass has it;
+/// terminal elections have no task to carry it and take the
+/// relay-file default). The generation build routes this source
+/// through the exclusive supervised branch in `build_generation`
+/// like every other source shape — the variant records
+/// provenance, not a second construction path.
+#[derive(Clone)]
+pub(in crate::relay::delivery::dispatch) struct SupervisedWorkerBootstrap {
+    pub(in crate::relay::delivery::dispatch) namespace: String,
+    pub(in crate::relay::delivery::dispatch) runtime_directory:
+        std::path::PathBuf,
+    pub(in crate::relay::delivery::dispatch) target_member: BundleMember,
+    pub(in crate::relay::delivery::dispatch) choices_pending_max: usize,
 }
 
 /// Spawns the per-target async delivery worker as a tokio task.
@@ -243,6 +269,9 @@ pub(super) fn source_member(
         WorkerTransportSource::Direct(context) => {
             context.target_member.clone()
         },
+        WorkerTransportSource::Supervised(bootstrap) => {
+            Some(bootstrap.target_member.clone())
+        },
     }
 }
 
@@ -272,6 +301,11 @@ fn source_startup_inputs(
             context.namespace.clone(),
             context.runtime_directory.clone(),
             DEFAULT_CHOICES_PENDING_MAX,
+        ),
+        WorkerTransportSource::Supervised(bootstrap) => (
+            bootstrap.namespace.clone(),
+            bootstrap.runtime_directory.clone(),
+            bootstrap.choices_pending_max,
         ),
     }
 }
@@ -424,22 +458,16 @@ pub(super) async fn build_generation(
             ),
         });
         if started.is_ok() {
-            // Record registry readiness: bring-up polls it (the
-            // in-process pty path mirrors readiness transitions
-            // from its prompt probe; the wire startup already
-            // proved the adapter bound and reachable).
-            crate::relay::delivery::async_worker::set_worker_readiness(
-                delivery.async_registry(),
-                &key.namespace,
-                &source_runtime_directory(source, key),
-                &member_id,
-                crate::relay::WorkerReadinessState::Available,
-            );
-            // Publish the wire look handle for this generation:
-            // the look path prefers it over the config-built
-            // tmux view for supervised members (their panes live
-            // on the adapter's private socket).
-            crate::relay::delivery::async_worker::install_wire_worker_output_view(
+            // Publish serving as one owner-checked fact: registry
+            // readiness (bring-up polls it; the wire startup already
+            // proved the adapter bound and reachable) and the wire
+            // look handle for this generation (the look path prefers
+            // it over the config-built tmux view for supervised
+            // members, whose panes live on the adapter's private
+            // socket) land under the same acquisition, so no
+            // observer can see `Available` for a generation whose
+            // view a successor has not installed — or vice versa.
+            crate::relay::delivery::async_worker::publish_wire_serving_if_owner(
                 delivery.async_registry(),
                 owner,
                 &key.namespace,
@@ -701,6 +729,20 @@ async fn build_transport(
             )
             .await
         },
+        // A bring-up-elected supervised source never reaches this
+        // in-process build: `build_generation` intercepts every
+        // adapter-registered member (this source's member always
+        // carries one) into the exclusive supervised branch before
+        // the transport half runs. Typed rather than panicking, so
+        // a future routing change fails construction loudly instead
+        // of dual-owning the target.
+        WorkerTransportSource::Supervised(bootstrap) => Err(relay_error(
+            "internal_unexpected_failure",
+            "supervised member reached the in-process transport build",
+            Some(serde_json::json!({
+                "target_session": bootstrap.target_member.id,
+            })),
+        )),
         // Bring-up-elected Pty construction. Builds through the same factored
         // `build_pty_transport` the `Direct` session-type dispatch uses, so
         // the variant records provenance without introducing a second build.

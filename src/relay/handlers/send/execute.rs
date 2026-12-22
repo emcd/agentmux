@@ -104,6 +104,7 @@ pub(super) fn publish_local_deliveries(
             let task = AsyncDeliveryTask {
                 bundle: group.bundle.clone(),
                 admitted: true,
+                pending_slot: None,
                 sender_namespace: context.home_namespace.to_string(),
                 sender: sender_member.clone(),
                 authenticated_identity: context.authenticated_identity.clone(),

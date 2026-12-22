@@ -371,6 +371,7 @@ fn synthesize_unreachable_bundle(
                 name: member.name.clone(),
                 transport: member.target.session_type().into(),
                 ready: false,
+                status: None,
             })
             .collect::<Vec<_>>(),
         principals_partial: None,
@@ -444,10 +445,19 @@ fn print_human_bundle(bundle: &serde_json::Map<String, Value>) {
                 .get("transport")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
+            let status = session.get("status").and_then(Value::as_str);
             if let Some(name) = session.get("name").and_then(Value::as_str) {
-                println!("{id}\t{name}\t{transport}");
+                match status {
+                    Some(status) => {
+                        println!("{id}\t{name}\t{transport}\t{status}")
+                    },
+                    None => println!("{id}\t{name}\t{transport}"),
+                }
             } else {
-                println!("{id}\t{transport}");
+                match status {
+                    Some(status) => println!("{id}\t{transport}\t{status}"),
+                    None => println!("{id}\t{transport}"),
+                }
             }
         }
     }

@@ -365,6 +365,157 @@ impl DeliveryContext {
         )
     }
 
+    /// Inscribes a member as deferred to a first-send election,
+    /// with the reason named in the inscription. Explicit only:
+    /// callers mark a genuinely scheduled election, never a
+    /// missing worker or a timed-out bring-up — those are
+    /// failures, not deferrals — and never the process-only host
+    /// path (that is held). No production path schedules a
+    /// deferral today: normal hosting elects eagerly, so this
+    /// entry point is retained for a genuine future schedule
+    /// and exercised by the listing pin.
+    #[allow(
+        dead_code,
+        reason = "deferred disposition reserved for a genuinely \
+                  scheduled first-send election; no production \
+                  caller schedules one today"
+    )]
+    pub(crate) fn mark_member_deferred_for(
+        &self,
+        namespace: &str,
+        runtime_directory: &std::path::Path,
+        target_session: &str,
+        reason: &str,
+    ) {
+        let key =
+            crate::relay::delivery::async_worker::registry::build_worker_key(
+                namespace,
+                runtime_directory,
+                target_session,
+            );
+        self.deferred_members
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(key);
+        crate::runtime::inscriptions::emit_inscription(
+            "relay.startup.member_deferred",
+            &serde_json::json!({
+                "namespace": namespace,
+                "target_session": target_session,
+                "reason": reason,
+            }),
+        );
+    }
+
+    /// Whether this member is inscribed as deferred to a
+    /// first-send election.
+    pub(crate) fn member_is_deferred_for(
+        &self,
+        namespace: &str,
+        runtime_directory: &std::path::Path,
+        target_session: &str,
+    ) -> bool {
+        let key =
+            crate::relay::delivery::async_worker::registry::build_worker_key(
+                namespace,
+                runtime_directory,
+                target_session,
+            );
+        self.deferred_members
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .contains(&key)
+    }
+
+    /// Clears a member's deferred inscription: a startup pass
+    /// served it, so the election is no longer merely scheduled.
+    pub(crate) fn clear_member_deferred_for(
+        &self,
+        namespace: &str,
+        runtime_directory: &std::path::Path,
+        target_session: &str,
+    ) {
+        let key =
+            crate::relay::delivery::async_worker::registry::build_worker_key(
+                namespace,
+                runtime_directory,
+                target_session,
+            );
+        self.deferred_members
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&key);
+    }
+
+    /// Inscribes a member as held by a process-only host: shells
+    /// registered, no election scheduled, sends refused until
+    /// `up`. The reason is named in the inscription.
+    pub(crate) fn mark_member_held_for(
+        &self,
+        namespace: &str,
+        runtime_directory: &std::path::Path,
+        target_session: &str,
+        reason: &str,
+    ) {
+        let key =
+            crate::relay::delivery::async_worker::registry::build_worker_key(
+                namespace,
+                runtime_directory,
+                target_session,
+            );
+        self.held_members
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(key);
+        crate::runtime::inscriptions::emit_inscription(
+            "relay.startup.member_held",
+            &serde_json::json!({
+                "namespace": namespace,
+                "target_session": target_session,
+                "reason": reason,
+            }),
+        );
+    }
+
+    /// Whether this member is inscribed as held.
+    pub(crate) fn member_is_held_for(
+        &self,
+        namespace: &str,
+        runtime_directory: &std::path::Path,
+        target_session: &str,
+    ) -> bool {
+        let key =
+            crate::relay::delivery::async_worker::registry::build_worker_key(
+                namespace,
+                runtime_directory,
+                target_session,
+            );
+        self.held_members
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .contains(&key)
+    }
+
+    /// Clears a member's held inscription: a startup pass
+    /// attempted the member, so it is no longer merely held.
+    pub(crate) fn clear_member_held_for(
+        &self,
+        namespace: &str,
+        runtime_directory: &std::path::Path,
+        target_session: &str,
+    ) {
+        let key =
+            crate::relay::delivery::async_worker::registry::build_worker_key(
+                namespace,
+                runtime_directory,
+                target_session,
+            );
+        self.held_members
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&key);
+    }
+
     /// Takes back a retained supervised host for this key, if
     /// an unproven retirement parked one here.
     pub(in crate::relay::delivery) fn take_supervised_host(

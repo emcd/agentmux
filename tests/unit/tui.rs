@@ -241,6 +241,7 @@ fn listed_bundle(
             name: None,
             transport: ListedSessionTransport::Tmux,
             ready: true,
+            status: None,
         }],
         principals_partial: None,
     }

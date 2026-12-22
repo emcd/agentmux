@@ -15,7 +15,9 @@ use super::super::authorization::{
     AuthorizationContext, RouteAuthorization, choices_pending_max,
 };
 use super::super::delivery::DeliveryContext;
-use super::super::delivery::acp_session_is_ready;
+use super::super::delivery::{
+    acp_session_is_ready, supervised_session_is_ready,
+};
 use super::super::lifecycle::{
     reconcile_loaded_bundle, shutdown_bundle_runtime,
 };
@@ -64,9 +66,14 @@ pub(super) fn handle_bundle_up(
         &paths,
         choices_pending_max(authorization),
     )?;
+    // New supervised elections count as change alongside legacy
+    // creations/prunes: a first `up` that starts an adapter is a
+    // hosting change even though no legacy session was created,
+    // while a repeated `up` adopting the serving worker is not.
     let changed = report.bootstrap_session.is_some()
         || !report.created_sessions.is_empty()
-        || !report.pruned_sessions.is_empty();
+        || !report.pruned_sessions.is_empty()
+        || !report.elected_sessions.is_empty();
     // The outcome comes from readiness, not from what the pass created: a bundle
     // whose sessions were all already running and ready changed nothing and is
     // still up, while a session that was created but never became ready is a
@@ -341,6 +348,26 @@ pub(in crate::relay) fn build_listed_bundle(
                 tmux_socket,
                 member,
             ),
+            // A deferred or held member stays visible with its
+            // explicit disposition: `ready` is false (the aggregate
+            // health folds it as not ready), but it is neither absent
+            // nor a startup failure — the inscription at marking time
+            // is the record, and the status here is its projection.
+            status: if delivery.member_is_deferred_for(
+                enumerate_bundle.bundle_name.as_str(),
+                enumerate_runtime_directory,
+                member.id.as_str(),
+            ) {
+                Some(DEFERRED_FIRST_SEND_STATUS.to_string())
+            } else if delivery.member_is_held_for(
+                enumerate_bundle.bundle_name.as_str(),
+                enumerate_runtime_directory,
+                member.id.as_str(),
+            ) {
+                Some(HELD_STATUS.to_string())
+            } else {
+                None
+            },
         })
         .collect::<Vec<_>>();
 
@@ -385,10 +412,21 @@ pub(in crate::relay) fn build_listed_bundle(
 /// Deliberately not the same function the bring-up passes use — `startup_member`
 /// answers "bring this member up and tell me whether it is serving", this answers
 /// "is it serving right now" — but deliberately the same *condition*. Both bottom
-/// out in `resolve_active_pane_target` for tmux and in `acp_readiness_is_ready`
-/// for ACP, because `degraded` is defined as one state across `up` and `list`: a
+/// out in `resolve_active_pane_target` for tmux, in `acp_readiness_is_ready`
+/// for ACP, and in `supervised_session_is_ready` for adapter-registered
+/// members, because `degraded` is defined as one state across `up` and `list`: a
 /// session one surface calls ready and the other calls failed makes the word
 /// mean nothing.
+/// The `list` status spelling for a member inscribed as deferred
+/// to a first-send election.
+const DEFERRED_FIRST_SEND_STATUS: &str = "deferred (first-send election)";
+
+/// The `list` status spelling for a member held by a
+/// process-only host: registered, not started, sends refused
+/// until `up` — no election is scheduled, so neither the
+/// deferred spelling nor silence is honest here.
+const HELD_STATUS: &str = "held (process-only host; election on up)";
+
 fn session_ready_for_list(
     delivery: &Arc<DeliveryContext>,
     bundle: &BundleConfiguration,
@@ -396,6 +434,19 @@ fn session_ready_for_list(
     tmux_socket: &Path,
     member: &crate::configuration::BundleMember,
 ) -> bool {
+    // Supervised members first, before any session-kind branch:
+    // readiness is the live wire generation serving with its
+    // published view. Neither a relay-socket tmux pane nor a
+    // target-scoped readiness says anything about a live adapter,
+    // and this posture starts nothing.
+    if member.adapter.is_some() {
+        return supervised_session_is_ready(
+            delivery.async_registry(),
+            bundle.bundle_name.as_str(),
+            runtime_directory,
+            member.id.as_str(),
+        );
+    }
     match member.target {
         TargetConfiguration::Tmux(_) => {
             resolve_active_pane_target(tmux_socket, member.id.as_str()).is_ok()
@@ -450,5 +501,155 @@ fn list_bundle_state(
             ListedBundleStartupHealth::Degraded
         };
         (ListedBundleState::Up, Some(health), None, None)
+    }
+}
+
+/// Deferred-disposition pin (issues/relay/104 folded into the
+/// eager-startup restoration): a member inscribed as deferred to
+/// a first-send election stays visible in `list` with
+/// `ready = false` and the deferred status — never silently
+/// absent, and never counted as a startup failure. Clearing the
+/// inscription (a startup pass served the member) removes the
+/// status.
+#[cfg(test)]
+mod deferred_listing_tests {
+    use super::*;
+    use crate::configuration::{
+        AdapterLaunchRecord, BundleMember, TargetConfiguration,
+        TmuxTargetConfiguration,
+    };
+    use std::path::{Path, PathBuf};
+
+    fn supervised_member(id: &str) -> BundleMember {
+        BundleMember {
+            id: id.to_string(),
+            name: Some(id.to_string()),
+            working_directory: None,
+            target: TargetConfiguration::Tmux(TmuxTargetConfiguration {
+                start_command: "run".to_string(),
+                prompt_readiness: None,
+            }),
+            coder_session_id: None,
+            policy_id: None,
+            environment: Vec::new(),
+            adapter: Some(AdapterLaunchRecord {
+                registration: "term-live".to_string(),
+                executable: PathBuf::from("/bin/true"),
+                arguments: Vec::new(),
+            }),
+        }
+    }
+
+    #[test]
+    fn deferred_member_is_visible_with_status_and_not_a_failure() {
+        let delivery = Arc::new(DeliveryContext::new(Default::default()));
+        let runtime = Path::new("/deferred-listing-rt");
+        let bundle = BundleConfiguration {
+            schema_version: "1".to_string(),
+            bundle_name: "party".to_string(),
+            autostart: true,
+            groups: Vec::new(),
+            members: vec![supervised_member("alpha")],
+        };
+        delivery.mark_member_deferred_for(
+            "party",
+            runtime,
+            "alpha",
+            "explicit deferral fixture",
+        );
+        let listed = build_listed_bundle(
+            &delivery,
+            &bundle,
+            runtime,
+            Path::new("/deferred-listing-rt/tmux.sock"),
+        )
+        .expect("list builds");
+        assert_eq!(
+            listed.principals.len(),
+            1,
+            "the deferred member is present, never silently absent"
+        );
+        let principal = &listed.principals[0];
+        assert_eq!(principal.id, "alpha@party");
+        assert!(!principal.ready, "deferred is not ready");
+        assert_eq!(
+            principal.status.as_deref(),
+            Some("deferred (first-send election)"),
+            "the deferred disposition is shown verbatim"
+        );
+        assert_eq!(
+            listed.startup_failure_count, 0,
+            "a deferral is not a startup failure"
+        );
+        assert!(
+            listed.recent_startup_failures.is_empty(),
+            "no failure record is folded in for a deferral"
+        );
+
+        delivery.clear_member_deferred_for("party", runtime, "alpha");
+        let listed = build_listed_bundle(
+            &delivery,
+            &bundle,
+            runtime,
+            Path::new("/deferred-listing-rt/tmux.sock"),
+        )
+        .expect("list builds after clearing");
+        assert_eq!(
+            listed.principals[0].status, None,
+            "serving discharges the deferred inscription"
+        );
+    }
+
+    /// Held disposition pin (Tier-1 finding): a process-only host
+    /// member is HELD — shells registered, sends refused, no
+    /// election scheduled — so `list` shows the held spelling,
+    /// never the first-send deferred one. Visible, not ready,
+    /// not a failure; clearing (a startup attempt) removes it.
+    #[test]
+    fn held_member_is_visible_with_held_status() {
+        let delivery = Arc::new(DeliveryContext::new(Default::default()));
+        let runtime = Path::new("/held-listing-rt");
+        let bundle = BundleConfiguration {
+            schema_version: "1".to_string(),
+            bundle_name: "party".to_string(),
+            autostart: false,
+            groups: Vec::new(),
+            members: vec![supervised_member("alpha")],
+        };
+        delivery.mark_member_held_for(
+            "party",
+            runtime,
+            "alpha",
+            "process-only fixture",
+        );
+        let listed = build_listed_bundle(
+            &delivery,
+            &bundle,
+            runtime,
+            Path::new("/held-listing-rt/tmux.sock"),
+        )
+        .expect("list builds");
+        assert_eq!(listed.principals.len(), 1);
+        let principal = &listed.principals[0];
+        assert!(!principal.ready);
+        assert_eq!(
+            principal.status.as_deref(),
+            Some("held (process-only host; election on up)"),
+            "held is not spelled as a first-send deferral"
+        );
+        assert_eq!(listed.startup_failure_count, 0);
+
+        delivery.clear_member_held_for("party", runtime, "alpha");
+        let listed = build_listed_bundle(
+            &delivery,
+            &bundle,
+            runtime,
+            Path::new("/held-listing-rt/tmux.sock"),
+        )
+        .expect("list builds after clearing");
+        assert_eq!(
+            listed.principals[0].status, None,
+            "a startup attempt discharges the held inscription"
+        );
     }
 }

@@ -19,7 +19,7 @@ use crate::support::relay_delivery::{
     tmux_available, tmux_command,
 };
 
-fn resolve_tmux() -> PathBuf {
+pub(crate) fn resolve_tmux() -> PathBuf {
     let path_var = std::env::var_os("PATH").unwrap_or_default();
     for dir in std::env::split_paths(&path_var) {
         let candidate = dir.join("tmux");
@@ -30,7 +30,7 @@ fn resolve_tmux() -> PathBuf {
     PathBuf::from("tmux")
 }
 
-fn write_activation_config(
+pub(crate) fn write_activation_config(
     root: &Path,
     counter: &Path,
     adapter_exe: &str,
@@ -127,7 +127,7 @@ policy = "default"
     ConfigurationRoots::single(root.to_path_buf())
 }
 
-fn counter_runs(counter: &Path) -> usize {
+pub(crate) fn counter_runs(counter: &Path) -> usize {
     fs::read_to_string(counter)
         .map(|text| text.lines().count())
         .unwrap_or(0)
@@ -370,10 +370,10 @@ async fn supervised_pty_target_delivers_over_the_wire() {
 /// Started-but-not-bound transition (Tier-1 executed control):
 /// the adapter launch is in flight (wrapper entered, real
 /// adapter not yet exec'd) when the profile loses its
-/// registration and the bundle reconciles. The ownership claim
+/// registration and the bundle reloads. The ownership claim
 /// reserved before spawn must block legacy creation across the
-/// whole window; after release the bind completes and delivery
-/// proceeds on the adapter pane only.
+/// whole window; after release the bind completes on the
+/// adapter pane only — exactly one seed, no legacy pane.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn supervised_tmux_starting_transition_never_dual_owns() {
     if !tmux_available() {
@@ -411,7 +411,7 @@ async fn supervised_tmux_starting_transition_never_dual_owns() {
         "tmux",
         true,
     );
-    let relay_socket = state_root.join("relay.sock");
+    let _relay_socket = state_root.join("relay.sock");
     let _child = spawn_relay_with_fake_tmux_and_env(
         "party",
         &roots,
@@ -429,32 +429,15 @@ async fn supervised_tmux_starting_transition_never_dual_owns() {
             ),
         ],
     );
-    wait_relay_ready(&state_root, &relay_socket).await;
-
-    let send_response = request_relay(
-        &relay_socket,
-        "party",
-        "alpha",
-        &RelayRequest::Send {
-            request_id: Some("req-starting".to_string()),
-            requester_session: "alpha".to_string(),
-            message: "activation-marker-123".to_string(),
-            targets: vec!["beta@party".to_string()],
-            broadcast: false,
-            on_behalf_of: None,
-        },
-    )
-    .expect("relay answers the send request");
-    let RelayResponse::Send { results, .. } = send_response else {
-        panic!("expected a send response, got {send_response:?}");
-    };
-    assert!(
-        matches!(results[0].outcome, agentmux::protocol::SendOutcome::Queued),
-        "send queued while launch in flight: {results:?}"
-    );
-
-    // Wrapper entered launch and is holding before exec: the
-    // supervised spawn is in flight but nothing is bound yet.
+    // Eager staging (restaged for host-time election): the
+    // bundle host's own eager bring-up elects beta's worker and
+    // launches the wrapper, which holds before exec — the
+    // supervised spawn is in flight (ownership claim reserved)
+    // but nothing is bound yet, and the startup prime wait is
+    // parked on this attempt. No send is involved: under eager
+    // startup the launch in flight at host time is the window
+    // this control pins, exactly as the first-send election was
+    // under the superseded lazy shape.
     let deadline = Instant::now() + Duration::from_secs(20);
     while !started.exists() {
         assert!(
@@ -509,9 +492,8 @@ async fn supervised_tmux_starting_transition_never_dual_owns() {
     // Release the wrapper: the in-flight launch completes its
     // bind (or is torn down by the reload — either way exactly
     // one adapter-side seed may ever run, and the legacy socket
-    // must never gain beta). The queued send's own delivery
-    // raced the reload teardown, so the invariant pinned here
-    // is ownership, not delivery: one seed, no legacy pane.
+    // must never gain beta). The invariant pinned here is
+    // ownership, not delivery: one seed, no legacy pane.
     fs::write(&release, "").expect("release writes");
     let deadline = Instant::now() + Duration::from_secs(25);
     while counter_runs(&counter) == 0 {
@@ -733,4 +715,139 @@ async fn legacy_clean_refusal_then_registered_election() {
             );
         }
     }
+}
+
+/// Eager startup pin (operator directive 2026-12-22, restoring
+/// host-time bring-up): a supervised member's adapter process is
+/// launched and serving BY BUNDLE HOST, before any send — the
+/// adapter-seeded initial command has run and `list` reports the
+/// member ready — and a repeated `up` before any send keeps the
+/// same single owner (no second seed, still ready). Under the
+/// superseded lazy election the counter would stay at zero until
+/// the first send and `list` would show the member neither ready
+/// nor failed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn supervised_member_is_serving_at_host_before_any_send() {
+    if !tmux_available() {
+        return;
+    }
+    let temporary = TempDir::new().expect("tempdir");
+    let config_root = temporary.path().join("config");
+    let counter = temporary.path().join("initial-runs");
+    let roots = write_activation_config(
+        &config_root,
+        &counter,
+        env!("CARGO_BIN_EXE_agentmux-adapter-tmux"),
+        "tmux",
+        true,
+    );
+    // This scenario also drives a repeated `up`, which the shared
+    // fixture policy does not authorize: add the updown control.
+    fs::write(
+        config_root.join("policies.toml"),
+        r#"
+format-version = 1
+default = "default"
+
+[[policies]]
+id = "default"
+
+[policies.controls]
+list = "home"
+look = "home"
+raww = "home"
+send = "home"
+updown = "home"
+"#,
+    )
+    .expect("policies with updown write");
+    let state_root = temporary.path().join("state");
+    let inscriptions_root = temporary.path().join("inscriptions");
+    let relay_socket = state_root.join("relay.sock");
+    let _child = spawn_relay_with_fake_tmux(
+        "party",
+        &roots,
+        &state_root,
+        &inscriptions_root,
+        &resolve_tmux(),
+    );
+    {
+        let sentinel = state_root.join("relay.ready");
+        let deadline = Instant::now() + Duration::from_secs(25);
+        while !(sentinel.exists() && relay_socket.exists()) {
+            assert!(
+                Instant::now() < deadline,
+                "relay ready sentinel never appeared"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    let list_beta = |socket: &Path| {
+        let response = request_relay(
+            socket,
+            "party",
+            "alpha",
+            &RelayRequest::List {
+                requester_session: Some("alpha".to_string()),
+            },
+        )
+        .expect("list answers");
+        let RelayResponse::List { bundle, .. } = response else {
+            panic!("expected a list response, got {response:?}");
+        };
+        bundle
+            .principals
+            .into_iter()
+            .find(|principal| principal.id == "beta@party")
+            .expect("beta is listed at host time, never silently absent")
+    };
+
+    // Before ANY send: poll `list` until beta reports ready. The
+    // lazy shape could never satisfy this — its first election
+    // waited for a send that this test has not issued.
+    let deadline = Instant::now() + Duration::from_secs(25);
+    let mut beta = list_beta(&relay_socket);
+    while !beta.ready {
+        assert!(
+            Instant::now() < deadline,
+            "beta never became ready at host time before any send \
+             (status: {:?}); inscriptions tail: {}",
+            beta.status,
+            {
+                let log =
+                    fs::read_to_string(inscriptions_root.join("relay.log"))
+                        .unwrap_or_default();
+                let tail: Vec<&str> = log.lines().rev().take(12).collect();
+                tail.join(" | ")
+            }
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        beta = list_beta(&relay_socket);
+    }
+    assert_eq!(
+        beta.status, None,
+        "a serving supervised member carries no deferred status"
+    );
+    assert!(
+        counter_runs(&counter) >= 1,
+        "the adapter seeded its pane at host time, before any send"
+    );
+
+    // Repeated `up` before any send: the same single owner keeps
+    // serving — no second adapter seed, still ready in `list`.
+    let up_response =
+        request_relay(&relay_socket, "party", "alpha", &RelayRequest::Up)
+            .expect("up answers");
+    assert!(
+        matches!(up_response, RelayResponse::BundleTransition { .. }),
+        "up returns a bundle transition, got {up_response:?}"
+    );
+    let beta = list_beta(&relay_socket);
+    assert!(beta.ready, "beta still ready after a repeated up");
+    assert_eq!(
+        counter_runs(&counter),
+        1,
+        "exactly one adapter-parented seed across host + repeated up"
+    );
 }

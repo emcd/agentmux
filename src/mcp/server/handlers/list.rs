@@ -565,6 +565,7 @@ fn list_sessions_from_bundle_configuration(
             name: member.name.clone(),
             transport: member.target.session_type().into(),
             ready: false,
+            status: None,
         })
         .collect::<Vec<_>>()
 }

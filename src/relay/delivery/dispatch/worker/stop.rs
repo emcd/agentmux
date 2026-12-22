@@ -560,6 +560,7 @@ mod reclaim_after_drain_tests {
     ) -> AsyncDeliveryTask {
         AsyncDeliveryTask {
             admitted: true,
+            pending_slot: None,
             bundle: BundleConfiguration {
                 schema_version: BUNDLE_SCHEMA_VERSION.to_string(),
                 bundle_name: NAMESPACE.to_string(),

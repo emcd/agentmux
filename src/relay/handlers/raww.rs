@@ -486,6 +486,7 @@ fn execute_raww(
     let task = AsyncDeliveryTask {
         bundle: raww_bundle.clone(),
         admitted: true,
+        pending_slot: None,
         sender_namespace: home_namespace.to_string(),
         sender: sender_member,
         // Raw input does not carry verified sender attribution, and its targets

@@ -16,30 +16,24 @@
 //! reaches past the registry into the admission ledger — an entry leaving is
 //! what makes a target's mailbox nobody's.
 
-#[cfg(feature = "pty")]
 mod attempt;
 mod reap;
 pub(crate) mod registry;
 mod reporting;
 mod terminal;
 
-/// Entry-owned construction completions for the bring-up prime wait: only
-/// Pty records into them today (the one transport whose worker unregisters
-/// on construction failure). Each attempt carries its own completion in its
-/// own entry — there is no table to purge — so the handles and their
-/// touchpoints are gated with it rather than compiled dead into every
-/// build.
-#[cfg(feature = "pty")]
+/// Entry-owned construction completions for the bring-up prime wait:
+/// each attempt carries its own completion in its own entry — there is
+/// no table to purge — shared by the Pty and supervised bring-up paths.
 pub(in crate::relay::delivery) use self::attempt::{
-    PtyElection, adopt_registered_attempt, elect_pty_attempt,
-    record_construction_error, worker_attempt_snapshot,
+    AttemptCompletion, PtyElection, adopt_registered_attempt,
+    elect_pty_attempt, record_construction_error, worker_attempt_snapshot,
 };
 pub(in crate::relay::delivery) use self::reap::{
     bind_worker_consumer_generation, unregister_worker,
 };
 #[cfg(feature = "pty")]
 pub(in crate::relay) use self::registry::install_pty_worker_output_view;
-pub(in crate::relay) use self::registry::install_wire_worker_output_view;
 #[cfg(feature = "pty")]
 pub(in crate::relay) use self::registry::set_worker_readiness_if_owner;
 pub(in crate::relay::delivery) use self::registry::{
@@ -54,6 +48,10 @@ pub(in crate::relay) use self::registry::{
     get_worker_failure, get_worker_readiness, install_acp_worker_output_view,
     set_worker_failure, set_worker_readiness, stop_workers_for_bundle,
     wait_for_bundle_workers_stopped,
+};
+pub(in crate::relay) use self::registry::{
+    clear_wire_serving_if_owner, publish_wire_serving_if_owner,
+    supervised_session_is_ready,
 };
 
 /// Test-only registry seam: installs an entry directly, so a test can make a
