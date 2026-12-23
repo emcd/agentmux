@@ -95,7 +95,7 @@ directory = "/tmp"
         };
         assert_eq!(taken, 0, "test holds the domain lock");
 
-        match prepare_relay_host(&roots, true, None, None)
+        match prepare_relay_host(&roots, true, None, None, false)
             .expect("prepare runs")
         {
             RelayHostPreparation::NoHostedBundles => {},
@@ -141,7 +141,7 @@ directory = "/tmp"
         );
         // Preparing again must still refuse: no local entry was published
         // for the failed construction to adopt.
-        match prepare_relay_host(&roots, true, None, None)
+        match prepare_relay_host(&roots, true, None, None, false)
             .expect("prepare runs")
         {
             RelayHostPreparation::NoHostedBundles => {},
@@ -165,7 +165,7 @@ directory = "/tmp"
             crate::relay::DeliveryConfiguration::default(),
         )
         .expect("runtime init");
-        match prepare_relay_host(&roots, true, None, None)
+        match prepare_relay_host(&roots, true, None, None, false)
             .expect("prepare runs")
         {
             RelayHostPreparation::Serve(_) => {},
@@ -266,7 +266,7 @@ directory = "/tmp"
         .expect("runtime claims the domain");
         DispatchWiring::mirrored(&runtime, &[], true)
             .expect("install domain pair");
-        match prepare_relay_host(&roots, true, None, None) {
+        match prepare_relay_host(&roots, true, None, None, false) {
             Ok(_) => {
                 panic!("prepare over an installed pair must fail")
             },
@@ -322,7 +322,7 @@ directory = "/tmp"
         arm_prepare_installed_gate(gate);
         let roots_owned = roots.clone();
         let handle = std::thread::spawn(move || {
-            prepare_relay_host(&roots_owned, true, None, None)
+            prepare_relay_host(&roots_owned, true, None, None, false)
         });
         reached_rx
             .recv_timeout(Duration::from_secs(30))
@@ -412,7 +412,7 @@ directory = "/tmp"
             "not = [valid",
         )
         .expect("write invalid users configuration");
-        match prepare_relay_host(&roots, true, None, None) {
+        match prepare_relay_host(&roots, true, None, None, false) {
             Ok(_) => {
                 panic!("invalid users.toml must fail preparation")
             },
@@ -434,7 +434,8 @@ directory = "/tmp"
         );
         std::fs::remove_file(temporary.path().join("conf").join("users.toml"))
             .expect("remove invalid users configuration");
-        match prepare_relay_host(&roots, true, None, None).expect("retry runs")
+        match prepare_relay_host(&roots, true, None, None, false)
+            .expect("retry runs")
         {
             RelayHostPreparation::Serve(_) => {},
             RelayHostPreparation::NoHostedBundles => {
@@ -487,7 +488,7 @@ directory = "/tmp"
             &roots,
             state_root.clone(),
         );
-        match prepare_relay_host(&other_roots, true, None, None) {
+        match prepare_relay_host(&other_roots, true, None, None, false) {
             Ok(_) => {
                 panic!("a foreign configuration must not prepare")
             },
@@ -557,7 +558,7 @@ directory = "/tmp"
             let barrier_b = StdArc::clone(&barrier);
             let prepare_handle = std::thread::spawn(move || {
                 barrier_b.wait();
-                prepare_relay_host(&other_roots, true, None, None)
+                prepare_relay_host(&other_roots, true, None, None, false)
             });
             let init_outcome = init_handle.join().expect("init thread joins");
             let prepare_outcome =

@@ -5,7 +5,10 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     process,
-    sync::OnceLock,
+    sync::{
+        OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use serde_json::{Value, json};
@@ -108,11 +111,52 @@ pub(crate) fn shared_test_inscriptions_path() -> PathBuf {
 }
 
 /// Emits one structured inscription line to the configured sink.
+///
+/// Inscriptions are authoritative: the file record always lands
+/// first (when a path is configured), and startup-family events
+/// (`relay.startup.*`) additionally mirror to the opt-in journal
+/// sink when one is configured — the mirror exists so critical
+/// startup outcomes survive environments that swallow stderr;
+/// it never replaces or gates the durable record.
 pub fn emit_inscription(event: &str, details: &Value) {
-    let Some(path) = PROCESS_INSCRIPTIONS_PATH.get() else {
-        return;
-    };
-    append_inscription_record(path, event, details);
+    let record = build_inscription_record(event, details);
+    if let Some(path) = PROCESS_INSCRIPTIONS_PATH.get() {
+        write_inscription_record(path, &record);
+    }
+    if event.starts_with("relay.startup.") {
+        forward_journal(&record);
+    }
+}
+
+/// Builds one structured inscription record (timestamped JSON
+/// object plus trailing newline). Shared by the file sink and
+/// the journal mirror so both carry identical bytes.
+fn build_inscription_record(event: &str, details: &Value) -> String {
+    let timestamp = time::OffsetDateTime::now_utc()
+        .format(&Rfc3339)
+        .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_string());
+    let mut record = json!({
+        "timestamp": timestamp,
+        "pid": process::id(),
+        "event": event,
+        "details": details,
+    })
+    .to_string();
+    record.push('\n');
+    record
+}
+
+/// Appends one prebuilt record to `path` as a single atomic
+/// write under `O_APPEND` (see [`append_inscription_record`]).
+fn write_inscription_record(path: &Path, record: &str) {
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(mut file) =
+        OpenOptions::new().create(true).append(true).open(path)
+    {
+        let _ = file.write_all(record.as_bytes());
+    }
 }
 
 /// Appends one structured inscription record (timestamped JSON object plus a
@@ -130,25 +174,7 @@ pub fn emit_inscription(event: &str, details: &Value) {
 /// with another's newline and corrupt both lines into non-JSON that downstream
 /// readers drop. One write of the complete record keeps each line intact.
 pub fn append_inscription_record(path: &Path, event: &str, details: &Value) {
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let timestamp = time::OffsetDateTime::now_utc()
-        .format(&Rfc3339)
-        .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_string());
-    let mut record = json!({
-        "timestamp": timestamp,
-        "pid": process::id(),
-        "event": event,
-        "details": details,
-    })
-    .to_string();
-    record.push('\n');
-    if let Ok(mut file) =
-        OpenOptions::new().create(true).append(true).open(path)
-    {
-        let _ = file.write_all(record.as_bytes());
-    }
+    write_inscription_record(path, &build_inscription_record(event, details));
 }
 
 fn safe_segment(value: &str) -> String {
@@ -199,4 +225,129 @@ fn delivery_diagnostics_enabled() -> bool {
                 "1" | "true" | "yes" | "on"
             )
         })
+}
+
+/// Optional journal/syslog mirror for startup-family inscriptions
+/// (issues/relay/105): a separate opt-in sink so critical startup
+/// outcomes also land in the system journal when stderr is
+/// swallowed (systemd units, containers). Inscriptions remain
+/// authoritative; the mirror is best-effort with bounded,
+/// reported failure — the first send failure (or a failed
+/// configure probe) inscribes `relay.journal_sink.unhealthy`
+/// into the durable log exactly once per failure run.
+struct JournalSink {
+    #[cfg(unix)]
+    socket: std::os::unix::net::UnixDatagram,
+}
+
+static JOURNAL_SINK: OnceLock<Option<JournalSink>> = OnceLock::new();
+static JOURNAL_SENDS: AtomicU64 = AtomicU64::new(0);
+static JOURNAL_SEND_FAILURES: AtomicU64 = AtomicU64::new(0);
+
+/// Configures the journal mirror at `socket_path` (the native
+/// journald datagram socket by default). Returns whether a live
+/// sink was installed. A failed probe inscribes the unhealthy
+/// event into the durable log (when configured) and leaves the
+/// relay unaffected: the mirror never gates startup.
+pub fn configure_journal_sink(socket_path: &Path) -> bool {
+    if let Some(existing) = JOURNAL_SINK.get() {
+        return existing.is_some();
+    }
+    #[cfg(unix)]
+    {
+        let probe =
+            // Nonblocking before installation: a synchronous send
+            // to a slow or never-draining receiver would gate the
+            // very startup this mirror exists to observe. WouldBlock
+            // at send time is a counted, once-reported failure with
+            // the datagram dropped — never a stall.
+            std::os::unix::net::UnixDatagram::unbound().and_then(|socket| {
+                socket.connect(socket_path)?;
+                socket.set_nonblocking(true)?;
+                Ok(socket)
+            });
+        match probe {
+            Ok(socket) => {
+                let _ = JOURNAL_SINK.set(Some(JournalSink { socket }));
+                true
+            },
+            Err(cause) => {
+                let _ = JOURNAL_SINK.set(None);
+                emit_inscription(
+                    "relay.journal_sink.unhealthy",
+                    &json!({
+                        "reason": format!(
+                            "journal socket connect failed: {cause}"
+                        ),
+                        "path": socket_path.display().to_string(),
+                        "send_failures": JOURNAL_SEND_FAILURES
+                            .load(Ordering::Relaxed),
+                    }),
+                );
+                false
+            },
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = JOURNAL_SINK.set(None);
+        emit_inscription(
+            "relay.journal_sink.unhealthy",
+            &json!({
+                "reason": "journal sink is unsupported on this platform",
+                "path": socket_path.display().to_string(),
+                "send_failures": JOURNAL_SEND_FAILURES
+                    .load(Ordering::Relaxed),
+            }),
+        );
+        false
+    }
+}
+
+/// Journal mirror send failures observed so far (sink health).
+#[must_use]
+pub fn journal_sink_failure_count() -> u64 {
+    JOURNAL_SEND_FAILURES.load(Ordering::Relaxed)
+}
+
+/// Forwards one startup-family record to the journal sink when
+/// configured. Send failures are counted and reported once into
+/// the durable log; they never propagate back into emission.
+fn forward_journal(record: &str) {
+    #[cfg(unix)]
+    {
+        let Some(Some(sink)) = JOURNAL_SINK.get() else {
+            return;
+        };
+        let datagram = format!(
+            "PRIORITY=3\nSYSLOG_IDENTIFIER=agentmux\nMESSAGE={}\n",
+            record.trim_end()
+        );
+        match sink.socket.send(datagram.as_bytes()) {
+            Ok(_) => {
+                JOURNAL_SENDS.fetch_add(1, Ordering::Relaxed);
+            },
+            Err(cause) => {
+                let failures =
+                    JOURNAL_SEND_FAILURES.fetch_add(1, Ordering::Relaxed) + 1;
+                if failures == 1 {
+                    emit_inscription(
+                        "relay.journal_sink.unhealthy",
+                        &json!({
+                            "reason": format!(
+                                "journal send failed: {cause}"
+                            ),
+                            "send_failures": failures,
+                            "send_successes": JOURNAL_SENDS
+                                .load(Ordering::Relaxed),
+                        }),
+                    );
+                }
+            },
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = record;
+    }
 }

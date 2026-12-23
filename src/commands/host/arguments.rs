@@ -12,6 +12,7 @@ pub(super) fn parse_host_relay_arguments(
         no_autostart: false,
         require_session_credentials: None,
         watch_bundles: None,
+        journal_sink: false,
         runtime: RuntimeArguments::default(),
     };
     let mut index = 0usize;
@@ -30,6 +31,7 @@ pub(super) fn parse_host_relay_arguments(
                 parsed.require_session_credentials = Some(true)
             },
             "--no-watch" => parsed.watch_bundles = Some(false),
+            "--journal-sink" => parsed.journal_sink = true,
             value if !value.starts_with('-') => {
                 return Err(RuntimeError::validation(
                     "validation_invalid_arguments",

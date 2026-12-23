@@ -46,6 +46,8 @@ mod adapter_r2_wrong_method;
 mod adapter_stdio;
 #[path = "integration/cli/mod.rs"]
 mod cli;
+#[path = "integration/journal_sink.rs"]
+mod journal_sink;
 #[path = "integration/mcp/mod.rs"]
 mod mcp;
 #[path = "integration/relay_delivery_dwell.rs"]

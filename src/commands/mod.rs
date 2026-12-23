@@ -39,6 +39,11 @@ pub(super) struct RelayHostArguments {
     /// when the flag is absent, deferring to environment, `relay.toml`, then the
     /// default-on behavior.
     pub(super) watch_bundles: Option<bool>,
+    /// Opt-in journal/syslog mirror for startup-family
+    /// inscriptions (`--journal-sink`): critical startup outcomes
+    /// also land in the system journal where stderr may be
+    /// swallowed. Inscriptions stay authoritative either way.
+    pub(super) journal_sink: bool,
     pub(super) runtime: RuntimeArguments,
 }
 

@@ -134,6 +134,7 @@ pub(super) async fn run_relay_host(
             arguments.no_autostart,
             arguments.watch_bundles,
             arguments.require_session_credentials,
+            arguments.journal_sink,
         )?;
         Ok::<_, RuntimeError>(preparation)
     })

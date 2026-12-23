@@ -15,8 +15,8 @@ use crate::{
         },
         error::RuntimeError,
         inscriptions::{
-            configure_process_inscriptions, emit_inscription,
-            relay_inscriptions_path,
+            configure_journal_sink, configure_process_inscriptions,
+            emit_inscription, relay_inscriptions_path,
         },
         paths::{
             BundleRuntimePaths, RelayRuntimePaths, RuntimeRootOverrides,
@@ -171,6 +171,7 @@ pub(super) fn prepare_relay_host(
     no_autostart: bool,
     cli_watch_bundles: Option<bool>,
     cli_require_session_credentials: Option<bool>,
+    journal_sink: bool,
 ) -> Result<RelayHostPreparation, RuntimeError> {
     // Resolve relay-wide controls before any bundle work so a malformed
     // `relay.toml` (bad type, unknown field, nested `[relay]` table, invalid peer
@@ -206,6 +207,17 @@ pub(super) fn prepare_relay_host(
     configure_process_inscriptions(&relay_inscriptions_path(
         &roots.inscriptions_root,
     ))?;
+    if journal_sink {
+        // Configured after the durable sink so a failed probe's
+        // unhealthy record lands in the authoritative log. The
+        // socket path is overridable for tests/container layouts.
+        let socket_path = std::env::var("AGENTMUX_JOURNAL_SOCKET")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|_| {
+                std::path::PathBuf::from("/run/systemd/journal/socket")
+            });
+        configure_journal_sink(&socket_path);
+    }
 
     let relay_paths = RelayRuntimePaths::resolve(&roots.state_root);
     ensure_relay_runtime_directory(&relay_paths)?;
