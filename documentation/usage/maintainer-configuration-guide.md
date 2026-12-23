@@ -95,43 +95,118 @@ What lives in a coder entry:
 
 ### `profiles/<id>.toml` — execution profiles, and `adapters.toml` — registrations
 
-An execution profile is the canonical launch recipe replacing a
-`[[coders]]` entry: the file carries exactly one transport subtable
-(`[tmux]`, `[acp]`, or `[pty]`, same fields as the matching coder
-subtable) and `[[environment]]` layers, plus optionally:
+An execution profile (format-version 2) is the canonical launch
+recipe: it names an adapter registration and carries generic
+adapter arguments plus environment layers — no transport
+subtables:
 
-- `adapter = "<registration-name>"` — opts sessions referencing this
-  profile (`profile = "<id>"` on a session, mutually exclusive with
-  `coder`) into supervisor-managed adapter delivery.
-- `[arguments]` — adapter-specific `key = "value"` pairs, validated at
-  load against the registration's declared keys. Owner-reserved keys
-  (target, binding, containment, protocol, executable selection)
-  refuse at load and can never override supervisor-owned flags.
+```toml
+# profiles/alpha.toml
+format-version = 2
+adapter = "term-live"
+
+[arguments]
+initial-command = "run {{session-directory}} {{project-name}}"
+resume-command = "run --resume {{coder-session-id}}"
+directory = "{{session-directory}}"
+
+[[environment]]
+name = "LOG_LEVEL"
+value = "info"
+```
+
+- `adapter = "<registration-name>"` is required: sessions
+  referencing the profile (`profile = "<id>"`, mutually exclusive
+  with `coder`) are supervised members served through that
+  adapter. There is no adapter-less profile; use a `coders.toml`
+  entry for a legacy in-process deployment.
+- `[arguments]` — adapter-specific `key = "value"` pairs,
+  validated at load against the registration's declared keys.
+  Owner-reserved keys (target, binding, containment, protocol,
+  executable selection) refuse at load and can never override
+  supervisor-owned flags. Values may carry the standard template
+  variables (`{{session-directory}}`, `{{project-name}}`,
+  `{{bundle-name}}`, `{{bundle-session-id}}`,
+  `{{coder-session-id}}`); they render once per member at
+  resolution by the registration's declared template kind per key
+  (`scalar` raw within one argv value, `command` with shell
+  placement/quoting, `literal` opaque — the default).
+- `[[environment]]` — the profile layer of the merged member
+  environment (session > bundle > profile). Values are literal
+  (never templated) and reach the payload on the supervisor's
+  reserved channel, never as adapter argv.
+
+Retired `[tmux]`/`[acp]`/`[pty]` profile subtables and
+format-version 1 profiles refuse at load with migration
+guidance: move the fields into `[arguments]` as keys the
+registration declares, and bump `format-version` to 2.
 
 Sessions reference a profile with `profile = "<id>"` instead of
-`coder = "<id>"`. Legacy `coders.toml` entries keep working unchanged:
-they normalize to adapter-less profiles (in-process drivers, never
-silently assigned an adapter). The same id in both `coders.toml` and
-`profiles/` refuses as ambiguous. A bundle using profiles may omit
+`coder = "<id>"`. Legacy `coders.toml` entries keep working
+unchanged on the isolated in-process route until their separate
+retirement. The same id in both `coders.toml` and `profiles/`
+refuses as ambiguous. A bundle using profiles may omit
 `coders.toml` entirely.
 
 `adapters.toml` is the flat registry profiles name into. Each
 `[[adapters]]` entry declares exactly one launch source —
+`executable = "/absolute/path"` or `builtin = "<shipped-name>"`
+(resolved beside the running `agentmux` by install-dir
+discovery — never PATH; a registry entry may not shadow a
+shipped builtin name with an external path) — plus:
 
-- `executable = "/absolute/path"` (operator-trusted, load-checked), or
-- `builtin = "<shipped-name>"` (resolved to the packaged sibling binary
-  beside the running `agentmux` by install-dir discovery — never PATH),
+- `protocol-major` (must match the relay's wire major),
+- `argument-keys` and `required-argument-keys` — the keys a
+  profile may supply, and which it must,
+- `payload-format = "mail"` or `"paste-text"` (required) — how
+  mail payloads are framed for this adapter,
+- `payload-sweep-required` (optional; absent fails closed to
+  may-daemonize — cooperative deployments declare `false`
+  explicitly),
+- `argument-templates` — per-key template kinds (`scalar` /
+  `command` / `literal`),
+- `conditional-arguments` — generic fresh/resume bindings
+  (`destination`, `fresh`, `resume` keys): the destination flag
+  takes the resume source's rendered value when the member
+  carries a native session handle, else the fresh source's,
+- `optional-arguments` — declared keys omitted (not refused)
+  when their rendering needs an unresolved native session
+  handle.
 
-plus `protocol-major` (must match the relay's wire major) and the
-declared argument keys (`argument-keys`, and `required-argument-keys`
-for keys every profile must supply). A registry entry may not shadow a
-shipped builtin name with an external path. The registry holds
-availability only — no per-session arguments live there. At load,
-member → profile → registration preflight-resolves into one immutable
-launch record; unknown registrations, reserved or undeclared argument
-keys, missing required keys, and unresolvable paths refuse by name.
-Supervised hosting is lifecycle-only until the activation gate:
-delivery traffic still rides the in-process transports.
+A working terminal registration/profile pair:
+
+```toml
+# adapters.toml
+format-version = 1
+
+[[adapters]]
+name = "term-live"
+builtin = "agentmux-adapter-tmux"
+protocol-major = 2
+argument-keys = ["initial-command", "resume-command", "directory"]
+required-argument-keys = ["initial-command"]
+payload-format = "paste-text"
+
+[adapters.argument-templates]
+initial-command = "command"
+resume-command = "command"
+directory = "scalar"
+
+[[adapters.conditional-arguments]]
+destination = "initial-command"
+fresh = "initial-command"
+resume = "resume-command"
+```
+
+The registry holds availability and contracts only — no
+per-session arguments live there. At load, member -> profile ->
+registration preflight-resolves into the profile descriptor;
+per member, arguments render once into a compiled launch
+record. Unknown registrations, reserved or undeclared argument
+keys, missing required keys, and unresolvable paths refuse by
+name. Supervised members are served through their adapter
+(single payload owner, eager election at bundle host; list
+reports transport `adapter` with the registration identity).
 
 ### How long a delivery can wait
 

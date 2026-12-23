@@ -93,9 +93,16 @@ silently short set that reads as the definitions it holds.
 Execution profiles are the second directory-shaped artifact and union
 by identifier the same way (filename stem is the profile id; an earlier
 layer's profile shadows a later one). `adapters.toml` is an ordinary
-root-level file under first-layer-wins replacement. Legacy `coders.toml`
-entries normalize into adapter-less profiles at load — never silently
-assigned an adapter — and the same id defined in both places refuses.
+root-level file under first-layer-wins replacement. A corrected-schema
+profile (format-version 2) carries exactly an adapter registration
+name, a generic `[arguments]` table validated against the
+registration's declared keys, and `[[environment]]` layers — no
+transport subtables; retired subtables refuse at load with a migration
+message. Legacy `coders.toml` entries remain the isolated in-process
+route (never assigned an adapter), and the same id defined in both
+places refuses. Registration entries declare the trusted contracts
+the relay must not infer: argument keys and template kinds, payload
+format, and payload-sweep policy.
 
 Bundle definitions are the one directory-shaped artifact, and they **union by
 identifier**: a bundle only one layer defines is enumerated, and a definition
