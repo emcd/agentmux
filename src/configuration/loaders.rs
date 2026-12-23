@@ -24,9 +24,10 @@ use super::{
     },
     roots::LAYER_SEPARATOR,
     targets::{
-        ProjectNameInputs, build_session_target, select_marker_session_type,
-        validate_acp_target, validate_environment_entries,
-        validate_pty_target, validate_tmux_target,
+        ProjectNameInputs, build_session_target, compile_profile_adapter,
+        select_marker_session_type, validate_acp_target,
+        validate_environment_entries, validate_pty_target,
+        validate_tmux_target,
     },
     types::{
         BringUpContext, BundleConfiguration, BundleGroupMembership,
@@ -394,11 +395,13 @@ fn validate_loaded_configuration(
         bundle_path,
     )?;
 
-    let mut coders = validate_coders(coders_file.coders, coders_path)?;
-    // Execution profiles merge into the same descriptor map legacy
-    // coders normalize into: coder-less behavior is identical, and
-    // a profile carrying a registration is the only difference. The
-    // same id in both sources refuses inside profile validation.
+    let coders = validate_coders(coders_file.coders, coders_path)?;
+    // Execution profiles are the supervised route, kept in their
+    // own descriptor map: a profile session resolves to the generic
+    // adapter target with a per-member compiled launch record,
+    // while coders.toml stays the isolated legacy in-process route
+    // until its retirement. The same id in both sources refuses
+    // inside profile validation.
     let legacy_ids: HashSet<String> = coders.keys().cloned().collect();
     let registry =
         super::profiles::load_adapter_registry(configuration_roots)?;
@@ -413,7 +416,6 @@ fn validate_loaded_configuration(
             "configuration must define at least one coder or profile",
         ));
     }
-    coders.extend(profiles);
     let groups = validate_bundle_groups(&bundle_file.groups, bundle_path)?;
     validate_environment_entries(
         &bundle_file.environment,
@@ -523,14 +525,16 @@ fn validate_loaded_configuration(
             bundle_rule: bundle_project_name_from,
             bundle_id: expected_bundle_name,
         };
-        let (target, coder_session_id) = build_session_target(
-            session,
-            &coders,
-            coders_path,
-            bundle_path,
-            session_id,
-            &project,
-        )?;
+        let (target, coder_session_id, profile_descriptor) =
+            build_session_target(
+                session,
+                &coders,
+                &profiles,
+                coders_path,
+                bundle_path,
+                session_id,
+                &project,
+            )?;
 
         validate_environment_entries(
             &session.environment,
@@ -548,11 +552,31 @@ fn validate_loaded_configuration(
             .or(session.profile.as_deref())
             .map(normalize_field)
             .filter(|descriptor_id| !descriptor_id.is_empty());
-        let descriptor = referenced_id.and_then(|id| coders.get(id));
-        let coder_environment = descriptor
-            .map(|coder| coder.environment.as_slice())
-            .unwrap_or_default();
-        let adapter = descriptor.and_then(|coder| coder.adapter.clone());
+        let coder_environment: &[super::types::NameValueEntry] =
+            match (&profile_descriptor, referenced_id) {
+                (Some(descriptor), _) => descriptor.environment.as_slice(),
+                (None, Some(id)) => coders
+                    .get(id)
+                    .map(|coder| coder.environment.as_slice())
+                    .unwrap_or_default(),
+                (None, None) => &[],
+            };
+        // Render once, exactly here: the shared profile stays
+        // immutable and the member carries its compiled launch
+        // record (fresh/resume resolved before expansion, each
+        // argument rendered by its registration-declared kind).
+        // Launch consumes the resolved pairs verbatim.
+        let adapter = match &profile_descriptor {
+            Some(descriptor) => Some(compile_profile_adapter(
+                &descriptor.adapter,
+                session,
+                coder_session_id.as_deref(),
+                &project,
+                bundle_path,
+                session_id,
+            )?),
+            None => None,
+        };
         let mut environment = merge_environment(
             coder_environment,
             &bundle_file.environment,
@@ -713,9 +737,6 @@ fn validate_coders(
             Coder {
                 target,
                 environment: coder.environment,
-                // Legacy coders normalize to adapter-less profiles:
-                // normalization never assigns an adapter.
-                adapter: None,
             },
         );
     }

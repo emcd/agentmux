@@ -372,6 +372,7 @@ fn synthesize_unreachable_bundle(
                 transport: member.target.session_type().into(),
                 ready: false,
                 status: None,
+                adapter_registration: None,
             })
             .collect::<Vec<_>>(),
         principals_partial: None,

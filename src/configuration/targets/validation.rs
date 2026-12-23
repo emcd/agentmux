@@ -208,6 +208,20 @@ pub(in crate::configuration) fn validate_environment_entries(
                 format!("{context} environment entry {index} has empty name"),
             ));
         }
+        // The supervisor payload-environment channel name is
+        // owner-reserved in every authored layer: admitting it
+        // would let an authored entry reintroduce the channel
+        // variable downstream of the strip.
+        if name == crate::protocol::PAYLOAD_ENVIRONMENT_VARIABLE {
+            return Err(ConfigurationError::invalid(
+                path,
+                format!(
+                    "{context} environment entry {index} name '{name}' is \
+                     reserved for the supervisor payload-environment \
+                     channel"
+                ),
+            ));
+        }
         if name.contains('=') || name.contains('\0') {
             return Err(ConfigurationError::invalid(
                 path,

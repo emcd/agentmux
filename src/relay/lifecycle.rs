@@ -815,6 +815,19 @@ fn startup_member(
         .map(|()| false),
         #[cfg(not(feature = "pty"))]
         TargetConfiguration::Pty(_) => Ok(false),
+        // Adapter members with a launch record returned through the
+        // supervised arm above; reaching here means the record is
+        // absent — a configuration inconsistency, typed loudly
+        // rather than silently skipped.
+        TargetConfiguration::Adapter => Err((
+            "relay.adapter_config".to_string(),
+            "adapter target without a launch record cannot start \
+             through legacy bring-up"
+                .to_string(),
+            Some(json!({
+                "target_session": member.id,
+            })),
+        )),
         // `ui`/`pubsub` members have no implemented startup path; record a
         // structured startup failure and exclude them from active routing.
         TargetConfiguration::Ui | TargetConfiguration::Pubsub => Err((

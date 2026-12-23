@@ -40,6 +40,13 @@ pub mod operations;
 pub mod replay;
 pub mod worker;
 
+/// Reserved environment variable carrying a supervised member's
+/// merged payload environment (JSON object) from the relay to
+/// the adapter process. Defined here, below both sides: the
+/// relay writes it into the adapter spawn environment, shipped
+/// adapters read, apply, and strip it. Never a profile argument.
+pub const PAYLOAD_ENVIRONMENT_VARIABLE: &str = "AGENTMUX_PAYLOAD_ENV_JSON";
+
 pub use delivery::{
     DeliveryPayloadMode, PackingUnitId, PartitionError, SendOutcome,
     SubmissionEvidence,

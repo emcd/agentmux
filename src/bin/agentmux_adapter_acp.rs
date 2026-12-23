@@ -237,6 +237,11 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     }
+    agent_env.extend(
+        agentmux::adapter_backends::payload_environment()
+            .iter()
+            .cloned(),
+    );
     let launch = AgentLaunch {
         command_template: agent_command,
         working_directory: PathBuf::from(agent_cwd),

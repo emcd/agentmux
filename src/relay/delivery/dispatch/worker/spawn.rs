@@ -439,7 +439,10 @@ pub(super) async fn build_generation(
             ));
         };
         let mut transport = TransportImpl::wire(
-            member.target.session_type(),
+            member.adapter.as_ref().map_or(
+                crate::configuration::PayloadFormat::PasteText,
+                |record| record.payload_format,
+            ),
             channel,
             executor,
         );

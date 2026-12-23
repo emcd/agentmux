@@ -198,6 +198,26 @@ impl TmuxBackend {
         Self::spawn_inner(Some(dir), &socket, session, &directory, command)
     }
 
+    /// The `new-session` client argv. Payload environment is NOT
+    /// carried here: entries ride the dedicated server's own
+    /// environment (see `spawn_inner`), so no payload value ever
+    /// appears in any client's argv.
+    fn new_session_args(
+        session: &str,
+        directory: &str,
+        command: &str,
+    ) -> Vec<String> {
+        vec![
+            "new-session".to_string(),
+            "-d".to_string(),
+            "-s".to_string(),
+            session.to_string(),
+            "-c".to_string(),
+            directory.to_string(),
+            command.to_string(),
+        ]
+    }
+
     fn spawn_inner(
         own_dir: Option<PathBuf>,
         socket: &Path,
@@ -218,6 +238,12 @@ impl TmuxBackend {
             .arg("-D")
             .arg("-S")
             .arg(socket)
+            .env_remove(crate::protocol::PAYLOAD_ENVIRONMENT_VARIABLE)
+            .envs(
+                super::payload_environment()
+                    .iter()
+                    .map(|(k, v)| (k.as_str(), v.as_str())),
+            )
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -265,11 +291,10 @@ impl TmuxBackend {
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        let spawned = run_tmux_command(
-            socket,
-            &["new-session", "-d", "-s", session, "-c", directory, command],
-        )
-        .map_err(|cause| format!("tmux new-session failed: {cause}"));
+        let new_session_args =
+            Self::new_session_args(session, directory, command);
+        let spawned = run_tmux_command(socket, &new_session_args)
+            .map_err(|cause| format!("tmux new-session failed: {cause}"));
         if let Err(cause) = spawned {
             reap_server(&mut server);
             cleanup_dir(&own_dir);
@@ -796,5 +821,35 @@ impl TmuxBackend {
                 reason: "tmux_pane_unavailable",
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TmuxBackend;
+
+    /// Payload entries never ride the client argv: the dedicated
+    /// server's own environment carries them to the pane, so no
+    /// `-e KEY=value` (and no payload value at all) appears here.
+    #[test]
+    fn new_session_args_carry_no_payload_environment() {
+        let args =
+            TmuxBackend::new_session_args("sess", "/work dir", "sleep 30");
+        assert_eq!(
+            args,
+            [
+                "new-session",
+                "-d",
+                "-s",
+                "sess",
+                "-c",
+                "/work dir",
+                "sleep 30",
+            ]
+        );
+        assert!(
+            !args.iter().any(|arg| arg == "-e"),
+            "no environment flags in client argv: {args:?}"
+        );
     }
 }

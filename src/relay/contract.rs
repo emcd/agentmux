@@ -24,6 +24,7 @@ pub enum ListedSessionTransport {
     Tmux,
     Acp,
     Pty,
+    Adapter,
     Ui,
     Pubsub,
 }
@@ -34,6 +35,7 @@ impl From<SessionType> for ListedSessionTransport {
             SessionType::Tmux => Self::Tmux,
             SessionType::Acp => Self::Acp,
             SessionType::Pty => Self::Pty,
+            SessionType::Adapter => Self::Adapter,
             SessionType::Ui => Self::Ui,
             SessionType::Pubsub => Self::Pubsub,
         }
@@ -54,6 +56,11 @@ pub struct ListedSession {
     /// inferred from a missing worker or a startup timeout.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
+    /// Adapter registration identity for supervised members
+    /// (transport `adapter`), where the route authorizes the
+    /// listing; absent for every in-process member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adapter_registration: Option<String>,
 }
 
 /// Bundle live state in list-sessions payloads.

@@ -211,6 +211,13 @@ pub enum SessionType {
     Tmux,
     Acp,
     Pty,
+    /// Generic supervised/adapter target: the relay knows no
+    /// transport dialect for it — the adapter registration carries
+    /// the payload-format and containment contracts, and the wire
+    /// transport serves it. Orthogonal to the legacy per-kind
+    /// variants, which remain for coder-backed members until the
+    /// coders retirement.
+    Adapter,
     Ui,
     Pubsub,
 }
@@ -225,6 +232,7 @@ pub enum SessionType {
 /// | `Tmux`    | true            | true             | false               | false           |
 /// | `Acp`     | true            | true             | true                | true            |
 /// | `Pty`     | true            | true             | true                | false           |
+/// | `Adapter` | true            | true             | true                | true            |
 /// | `Ui`      | false           | false            | false               | false           |
 /// | `Pubsub`  | false           | false            | false               | false           |
 ///
@@ -240,7 +248,7 @@ impl SessionType {
     #[must_use]
     pub fn can_be_looked(self) -> bool {
         match self {
-            Self::Tmux | Self::Acp | Self::Pty => true,
+            Self::Tmux | Self::Acp | Self::Pty | Self::Adapter => true,
             Self::Ui | Self::Pubsub => false,
         }
     }
@@ -250,7 +258,7 @@ impl SessionType {
     #[must_use]
     pub fn can_be_written(self) -> bool {
         match self {
-            Self::Tmux | Self::Acp | Self::Pty => true,
+            Self::Tmux | Self::Acp | Self::Pty | Self::Adapter => true,
             Self::Ui | Self::Pubsub => false,
         }
     }
@@ -260,7 +268,7 @@ impl SessionType {
     #[must_use]
     pub fn can_stream_output(self) -> bool {
         match self {
-            Self::Acp | Self::Pty => true,
+            Self::Acp | Self::Pty | Self::Adapter => true,
             Self::Tmux | Self::Ui | Self::Pubsub => false,
         }
     }
@@ -272,7 +280,7 @@ impl SessionType {
     #[must_use]
     pub fn can_give_choices(self) -> bool {
         match self {
-            Self::Acp => true,
+            Self::Acp | Self::Adapter => true,
             Self::Tmux | Self::Pty | Self::Ui | Self::Pubsub => false,
         }
     }
@@ -322,9 +330,42 @@ pub struct AdapterLaunchRecord {
     pub registration: String,
     /// Resolved adapter executable, exactly as launched.
     pub executable: PathBuf,
-    /// Validated adapter-specific arguments from the profile.
+    /// Validated adapter-specific arguments from the profile,
+    /// rendered once per member at resolution (see the loaders):
+    /// launch consumes these resolved pairs verbatim.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub arguments: Vec<NameValueEntry>,
+    /// Mail payload representation the wire writer frames for this
+    /// registration (trusted registration contract, never a
+    /// profile or Hello assertion).
+    #[serde(default = "default_payload_format")]
+    pub payload_format: PayloadFormat,
+    /// Whether Positive cessation requires the payload sweep for
+    /// this registration (trusted deployment policy; absent in a
+    /// registration fails closed to may-daemonize).
+    #[serde(default = "default_payload_sweep_required")]
+    pub payload_sweep_required: bool,
+}
+
+fn default_payload_format() -> PayloadFormat {
+    PayloadFormat::PasteText
+}
+
+fn default_payload_sweep_required() -> bool {
+    true
+}
+
+/// How mail payloads are framed for one adapter registration: the
+/// generic payload-format contract, declared by the registration
+/// (operator-trusted configuration), independent of any transport
+/// kind name. `Mail` is the pane-envelope representation ACP-class
+/// adapters prompt with; `PasteText` is the terminal paste text
+/// plus a trailing newline, framed at the adapter edge.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PayloadFormat {
+    Mail,
+    PasteText,
 }
 
 /// Optional prompt-readiness template for one bundle member.
@@ -348,6 +389,10 @@ pub enum TargetConfiguration {
     Tmux(TmuxTargetConfiguration),
     Acp(AcpTargetConfiguration),
     Pty(PtyTargetConfiguration),
+    /// Generic supervised/adapter target carried by
+    /// profile-resolved members. No transport configuration rides
+    /// here: the member's launch record holds the whole contract.
+    Adapter,
     Ui,
     Pubsub,
 }
@@ -360,6 +405,7 @@ impl TargetConfiguration {
             Self::Tmux(_) => SessionType::Tmux,
             Self::Acp(_) => SessionType::Acp,
             Self::Pty(_) => SessionType::Pty,
+            Self::Adapter => SessionType::Adapter,
             Self::Ui => SessionType::Ui,
             Self::Pubsub => SessionType::Pubsub,
         }
@@ -370,7 +416,9 @@ impl TargetConfiguration {
     #[must_use]
     pub fn spawns_agent(&self) -> bool {
         match self {
-            Self::Tmux(_) | Self::Acp(_) | Self::Pty(_) => true,
+            Self::Tmux(_) | Self::Acp(_) | Self::Pty(_) | Self::Adapter => {
+                true
+            },
             Self::Ui | Self::Pubsub => false,
         }
     }

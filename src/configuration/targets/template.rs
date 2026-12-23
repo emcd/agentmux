@@ -456,6 +456,7 @@ fn classify_template_placeholders(
     scan: &TemplateScan,
     path: &Path,
     session_id: &str,
+    command_mode: bool,
 ) -> Result<TemplateUsage, ConfigurationError> {
     let mut usage = TemplateUsage {
         uses_coder_session_id: false,
@@ -475,9 +476,14 @@ fn classify_template_placeholders(
             },
             OccurrenceKind::BundleName => usage.uses_bundle_name = true,
             OccurrenceKind::SessionDirectory => {
-                check_directory_placement(
-                    template, scan, index, path, session_id,
-                )?;
+                // Command templates impose shell placement grammar on
+                // the directory token; scalar values substitute raw
+                // within one argv element, so no placement rule applies.
+                if command_mode {
+                    check_directory_placement(
+                        template, scan, index, path, session_id,
+                    )?;
+                }
                 usage.uses_session_directory = true;
             },
             OccurrenceKind::ProjectName => usage.uses_project_name = true,
@@ -706,8 +712,9 @@ pub(in crate::configuration) fn render_command_template(
 ) -> Result<String, ConfigurationError> {
     let pattern = placeholder_pattern(path)?;
     let scan = scan_template(template, &pattern);
-    let usage =
-        classify_template_placeholders(template, &scan, path, session_id)?;
+    let usage = classify_template_placeholders(
+        template, &scan, path, session_id, true,
+    )?;
     require_coder_session_id(&usage, coder_session_id, path, session_id)?;
     let project_name = usage
         .uses_project_name
@@ -727,6 +734,97 @@ pub(in crate::configuration) fn render_command_template(
     };
     let rendered = apply_substitutions(template, &scan, &substitution)?;
     ensure_command_nonempty(rendered.as_str(), path, session_id)?;
+    Ok(rendered)
+}
+
+/// Appends one occurrence's scalar value: every variable raw,
+/// including the session directory — one argv element carries the
+/// whole substituted value, so no shell quoting ever applies.
+fn append_scalar_occurrence_value(
+    rendered: &mut String,
+    text: &str,
+    substitution: &TemplateSubstitution,
+) -> Result<(), ConfigurationError> {
+    match occurrence_kind(text) {
+        OccurrenceKind::CoderSessionId => {
+            rendered.push_str(substitution.coder_session_id.expect(
+                "classifier requires a coder-session-id value when used",
+            ))
+        },
+        OccurrenceKind::BundleSessionId => {
+            rendered.push_str(substitution.session_id)
+        },
+        OccurrenceKind::BundleName => {
+            rendered.push_str(substitution.bundle_id)
+        },
+        OccurrenceKind::SessionDirectory => {
+            rendered.push_str(substitution.directory)
+        },
+        OccurrenceKind::ProjectName => rendered.push_str(
+            substitution
+                .project_name
+                .expect("project name resolves when the template uses it"),
+        ),
+        OccurrenceKind::Unknown => {
+            return Err(ConfigurationError::invalid(
+                substitution.path,
+                format!(
+                    "session '{}' template has unknown placeholder '{text}'",
+                    substitution.session_id
+                ),
+            ));
+        },
+    }
+    Ok(())
+}
+
+/// Renders one scalar argument template for one session: single-pass
+/// raw substitution of the known variables within one argv value
+/// (no quoting, no placement grammar, substituted bytes never
+/// rescanned). The registration declares which argument keys use
+/// scalar semantics; command keys use `render_command_template`
+/// and literal keys are never scanned at all.
+pub(in crate::configuration) fn render_scalar_template(
+    template: &str,
+    coder_session_id: Option<&str>,
+    project: &ProjectNameSource,
+    path: &Path,
+    session_id: &str,
+) -> Result<String, ConfigurationError> {
+    let pattern = placeholder_pattern(path)?;
+    let scan = scan_template(template, &pattern);
+    let usage = classify_template_placeholders(
+        template, &scan, path, session_id, false,
+    )?;
+    require_coder_session_id(&usage, coder_session_id, path, session_id)?;
+    let project_name = usage
+        .uses_project_name
+        .then(|| resolve_project_name(project, path, session_id))
+        .transpose()?;
+    let directory = project
+        .directory
+        .to_str()
+        .expect("session directory is valid Unicode: it deserializes from a TOML string");
+    let substitution = TemplateSubstitution {
+        coder_session_id,
+        session_id,
+        bundle_id: project.bundle_id,
+        directory,
+        project_name: project_name.as_deref(),
+        path,
+    };
+    let mut rendered = String::with_capacity(template.len());
+    let mut cursor = 0;
+    for occurrence in &scan.occurrences {
+        rendered.push_str(&template[cursor..occurrence.begin]);
+        append_scalar_occurrence_value(
+            &mut rendered,
+            &template[occurrence.begin..occurrence.end],
+            &substitution,
+        )?;
+        cursor = occurrence.end;
+    }
+    rendered.push_str(&template[cursor..]);
     Ok(rendered)
 }
 

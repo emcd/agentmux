@@ -306,6 +306,10 @@ impl PtyBackend {
         }
         cmd.env("TERM", term_protocol);
         cmd.env("COLORTERM", "truecolor");
+        for (key, value) in super::payload_environment() {
+            cmd.env(key, value);
+        }
+        cmd.env_remove(crate::transports::PAYLOAD_ENVIRONMENT_VARIABLE);
         if let Some(cwd) = directory.to_str() {
             cmd.cwd(cwd);
         }

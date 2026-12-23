@@ -458,6 +458,7 @@ fn execute_raww(
         TargetConfiguration::Tmux(_) => ListedSessionTransport::Tmux,
         TargetConfiguration::Acp(_) => ListedSessionTransport::Acp,
         TargetConfiguration::Pty(_) => ListedSessionTransport::Pty,
+        TargetConfiguration::Adapter => ListedSessionTransport::Adapter,
         TargetConfiguration::Ui | TargetConfiguration::Pubsub => {
             unreachable!(
                 "capability gate in prepare_raww rejects can_be_written = false targets"
@@ -518,7 +519,8 @@ fn execute_raww(
     match &target_member.target {
         TargetConfiguration::Acp(_)
         | TargetConfiguration::Tmux(_)
-        | TargetConfiguration::Pty(_) => {
+        | TargetConfiguration::Pty(_)
+        | TargetConfiguration::Adapter => {
             if let Err(error) = enqueue_async_delivery(delivery, task) {
                 // No queue entry was created, so nothing will terminalize this
                 // reservation; release it here rather than leaking it.

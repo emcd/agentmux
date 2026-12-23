@@ -1,11 +1,9 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
 use serde::Deserialize;
 
-use super::types::{
-    AcpChannel, AdapterLaunchRecord, NameValueEntry, TermProtocol,
-};
+use super::types::{AcpChannel, NameValueEntry, PayloadFormat, TermProtocol};
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
@@ -90,30 +88,80 @@ pub(super) struct Coder {
     pub(super) target: CoderTarget,
     /// Validated coder-level environment (base merge layer).
     pub(super) environment: Vec<NameValueEntry>,
-    /// Preflight-resolved adapter launch record for supervised
-    /// profiles; `None` for adapter-less profiles and every legacy
-    /// coder normalized from `coders.toml`.
-    pub(super) adapter: Option<AdapterLaunchRecord>,
+}
+
+/// One validated execution profile: the environment base layer plus
+/// the supervised launch contract the profile resolved against its
+/// registration. Template rendering happens per member at bundle
+/// resolution; this shared descriptor stays immutable.
+#[derive(Clone, Debug)]
+pub(super) struct ProfileDescriptor {
+    pub(super) environment: Vec<NameValueEntry>,
+    pub(super) adapter: ResolvedProfileAdapter,
+}
+
+/// A profile's registration resolution before per-member rendering:
+/// authored (unrendered) arguments plus the registration's
+/// template kinds, conditional bindings, and trusted policy.
+#[derive(Clone, Debug)]
+pub(super) struct ResolvedProfileAdapter {
+    pub(super) registration: String,
+    pub(super) executable: std::path::PathBuf,
+    pub(super) authored_arguments: BTreeMap<String, String>,
+    pub(super) argument_templates: HashMap<String, TemplateKind>,
+    pub(super) conditional_arguments: Vec<ConditionalArgument>,
+    pub(super) optional_arguments: Vec<String>,
+    pub(super) payload_format: PayloadFormat,
+    pub(super) payload_sweep_required: bool,
+}
+
+/// How one declared argument value is templated at member
+/// resolution, as declared by its registration. `Literal` (the
+/// default for undeclared kinds) is opaque: brace-shaped data
+/// such as a regex passes through byte-for-byte.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TemplateKind {
+    /// Raw substitution within one argv value: no quoting, no
+    /// placement rules (paths, ids).
+    Scalar,
+    /// Command placement: the coder-path command rendering with
+    /// its safe quoting/placement grammar.
+    Command,
+    /// Opaque literal: substituted never, rescanned never.
+    Literal,
+}
+
+/// One generic conditional argument binding declared by a
+/// registration: the destination flag takes the resume source's
+/// rendered value when the member carries a native session
+/// handle (and the profile supplied it), else the fresh source's.
+#[derive(Clone, Debug)]
+pub(super) struct ConditionalArgument {
+    pub(super) destination: String,
+    pub(super) fresh: String,
+    pub(super) resume: String,
 }
 
 /// One `profiles/<id>.toml` execution profile, before validation.
-/// The filename stem is the profile id. The transport subtable and
-/// environment mirror a `[[coders]]` entry exactly; `adapter` and
-/// `[arguments]` are the supervised-launch additions.
+/// The filename stem is the profile id. A corrected-schema profile
+/// is exactly: `adapter` (registration name), `[arguments]`
+/// (generic declared keys), and `[[environment]]`. The retired
+/// transport subtables are captured only to refuse them with an
+/// actionable migration error; their contents are never read.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub(super) struct RawProfileFile {
     pub(super) format_version: u32,
-    /// Adapter registration name from `adapters.toml`. Absent keeps
-    /// the profile on the in-process driver path.
+    /// Adapter registration name from `adapters.toml` (required by
+    /// the corrected schema).
     #[serde(default)]
     pub(super) adapter: Option<String>,
     #[serde(default)]
-    pub(super) tmux: Option<RawTmuxTarget>,
+    pub(super) tmux: Option<toml::Value>,
     #[serde(default)]
-    pub(super) acp: Option<RawAcpTarget>,
+    pub(super) acp: Option<toml::Value>,
     #[serde(default)]
-    pub(super) pty: Option<RawPtyTarget>,
+    pub(super) pty: Option<toml::Value>,
     #[serde(default)]
     pub(super) environment: Vec<NameValueEntry>,
     /// Adapter-specific arguments, validated at load against the
@@ -152,6 +200,38 @@ pub(super) struct RawAdapterRegistration {
     /// Declared keys a profile must supply.
     #[serde(default)]
     pub(super) required_argument_keys: Vec<String>,
+    /// Generic payload-format contract: `mail` or `paste-text`
+    /// (required; trusted registration policy, never inferred
+    /// from a name or kind).
+    #[serde(default)]
+    pub(super) payload_format: Option<String>,
+    /// Whether Positive cessation requires the payload sweep.
+    /// Absent fails closed to may-daemonize (`true`); a weaker
+    /// cooperative deployment declares `false` explicitly.
+    #[serde(default)]
+    pub(super) payload_sweep_required: Option<bool>,
+    /// Per-key template kinds (`scalar` / `command` / `literal`);
+    /// undeclared keys are literal.
+    #[serde(default)]
+    pub(super) argument_templates: BTreeMap<String, String>,
+    /// Generic fresh/resume conditional argument bindings.
+    #[serde(default)]
+    pub(super) conditional_arguments: Vec<RawConditionalArgument>,
+    /// Declared keys whose rendering may be omitted when an active
+    /// placeholder cannot resolve for this member (today: a
+    /// `{{coder-session-id}}` reference with no native session
+    /// handle). Undeclared keys refuse instead.
+    #[serde(default)]
+    pub(super) optional_arguments: Vec<String>,
+}
+
+/// One raw conditional argument binding in a registration.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub(super) struct RawConditionalArgument {
+    pub(super) destination: String,
+    pub(super) fresh: String,
+    pub(super) resume: String,
 }
 
 /// A validated registry entry: resolved executable plus the
@@ -161,6 +241,11 @@ pub(super) struct AdapterRegistration {
     pub(super) executable: std::path::PathBuf,
     pub(super) argument_keys: Vec<String>,
     pub(super) required_argument_keys: Vec<String>,
+    pub(super) payload_format: PayloadFormat,
+    pub(super) payload_sweep_required: bool,
+    pub(super) argument_templates: HashMap<String, TemplateKind>,
+    pub(super) conditional_arguments: Vec<ConditionalArgument>,
+    pub(super) optional_arguments: Vec<String>,
 }
 
 #[derive(Clone, Debug)]

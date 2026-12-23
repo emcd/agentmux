@@ -5,8 +5,7 @@ use super::*;
 use std::path::PathBuf;
 
 use crate::configuration::{
-    AcpChannel, AcpTargetConfiguration, AdapterLaunchRecord,
-    TargetConfiguration, TmuxTargetConfiguration,
+    AdapterLaunchRecord, NameValueEntry, TargetConfiguration,
 };
 
 fn reference_adapter() -> PathBuf {
@@ -31,12 +30,7 @@ fn supervised_host_launches_retires_and_admits() {
         id: "alpha".to_string(),
         name: None,
         working_directory: Some(dir.path().to_path_buf()),
-        target: TargetConfiguration::Acp(AcpTargetConfiguration {
-            channel: AcpChannel::Stdio,
-            command: Some("opencode acp".to_string()),
-            url: None,
-            headers: Vec::new(),
-        }),
+        target: TargetConfiguration::Adapter,
         coder_session_id: None,
         policy_id: None,
         environment: Vec::new(),
@@ -44,6 +38,8 @@ fn supervised_host_launches_retires_and_admits() {
             registration: "reference".to_string(),
             executable: reference_adapter(),
             arguments: Vec::new(),
+            payload_format: crate::configuration::PayloadFormat::Mail,
+            payload_sweep_required: false,
         }),
     };
     // The mapped config is the host's launch shape; the
@@ -89,12 +85,7 @@ async fn supervised_launch_is_absent_without_adapter_identity() {
         id: "alpha".to_string(),
         name: None,
         working_directory: None,
-        target: TargetConfiguration::Acp(AcpTargetConfiguration {
-            channel: AcpChannel::Stdio,
-            command: Some("opencode acp".to_string()),
-            url: None,
-            headers: Vec::new(),
-        }),
+        target: TargetConfiguration::Adapter,
         coder_session_id: None,
         policy_id: None,
         environment: Vec::new(),
@@ -128,12 +119,7 @@ fn supervised_host_retention_roundtrips_through_delivery() {
         id: "alpha".to_string(),
         name: None,
         working_directory: Some(dir.path().to_path_buf()),
-        target: TargetConfiguration::Acp(AcpTargetConfiguration {
-            channel: AcpChannel::Stdio,
-            command: Some("opencode acp".to_string()),
-            url: None,
-            headers: Vec::new(),
-        }),
+        target: TargetConfiguration::Adapter,
         coder_session_id: None,
         policy_id: None,
         environment: Vec::new(),
@@ -141,6 +127,8 @@ fn supervised_host_retention_roundtrips_through_delivery() {
             registration: "reference".to_string(),
             executable: reference_adapter(),
             arguments: Vec::new(),
+            payload_format: crate::configuration::PayloadFormat::Mail,
+            payload_sweep_required: false,
         }),
     };
     let mut config = build_supervisor_config(&member).expect("mapping builds");
@@ -194,10 +182,7 @@ fn retained_custody_blocks_adapterless_build() {
         id: "alpha".to_string(),
         name: None,
         working_directory: Some(dir.path().to_path_buf()),
-        target: TargetConfiguration::Tmux(TmuxTargetConfiguration {
-            start_command: "sh".to_string(),
-            prompt_readiness: None,
-        }),
+        target: TargetConfiguration::Adapter,
         coder_session_id: None,
         policy_id: None,
         environment: Vec::new(),
@@ -205,6 +190,8 @@ fn retained_custody_blocks_adapterless_build() {
             registration: "reference".to_string(),
             executable: reference_adapter(),
             arguments: Vec::new(),
+            payload_format: crate::configuration::PayloadFormat::PasteText,
+            payload_sweep_required: true,
         }),
     };
     let mut config = build_supervisor_config(&member).expect("mapping builds");
@@ -379,20 +366,28 @@ fn supervised_member_activates_wire_only_single_execution() {
             id: "alpha".to_string(),
             name: None,
             working_directory: Some(dir.path().to_path_buf()),
-            target: TargetConfiguration::Tmux(TmuxTargetConfiguration {
-                start_command: format!(
-                    "sh -c 'echo run >> {}; exec sleep 30'",
-                    counter.display()
-                ),
-                prompt_readiness: None,
-            }),
+            target: TargetConfiguration::Adapter,
             coder_session_id: None,
             policy_id: None,
             environment: Vec::new(),
             adapter: Some(AdapterLaunchRecord {
                 registration: "tmux-live".to_string(),
-                executable: adapter,
-                arguments: Vec::new(),
+                executable: adapter.clone(),
+                arguments: vec![
+                    NameValueEntry {
+                        name: "initial-command".to_string(),
+                        value: format!(
+                            "sh -c 'echo run >> {}; exec sleep 30'",
+                            counter.display()
+                        ),
+                    },
+                    NameValueEntry {
+                        name: "directory".to_string(),
+                        value: dir.path().display().to_string(),
+                    },
+                ],
+                payload_format: crate::configuration::PayloadFormat::PasteText,
+                payload_sweep_required: true,
             }),
         };
         let delivery = Arc::new(DeliveryContext::new(Default::default()));

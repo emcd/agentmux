@@ -842,6 +842,9 @@ pub(in crate::relay) fn get_output_view(
             runtime_directory,
             member.id.as_str(),
         ),
+        // Adapter members return above via the wire view; reaching
+        // here means no launch record rides the member — no view.
+        TargetConfiguration::Adapter => None,
         TargetConfiguration::Ui | TargetConfiguration::Pubsub => None,
     }
 }
@@ -906,6 +909,25 @@ pub(in crate::relay::delivery) fn task_uses_acp_transport(
         .iter()
         .find(|member| member.id == task.target_session)
         .map(|member| matches!(member.target, TargetConfiguration::Acp(_)))
+        .unwrap_or(false)
+}
+
+/// Whether the task's target is a supervised (generic adapter)
+/// member: eager startup election installs its bounded worker,
+/// so a send that finds no worker installed refuses typed rather
+/// than lazily electing an unbounded one beside the startup
+/// election (the ACP pre-created-worker rule, generalized).
+pub(in crate::relay::delivery) fn task_is_supervised_adapter(
+    task: &AsyncDeliveryTask,
+) -> bool {
+    task.bundle
+        .members
+        .iter()
+        .find(|member| member.id == task.target_session)
+        .map(|member| {
+            matches!(member.target, TargetConfiguration::Adapter)
+                || member.adapter.is_some()
+        })
         .unwrap_or(false)
 }
 

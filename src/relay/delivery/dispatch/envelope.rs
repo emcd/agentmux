@@ -404,6 +404,13 @@ pub(super) async fn build_worker_transport(
             "ACP target reached the non-bootstrap worker construction path",
             Some(json!({ "target_session": context.target_session })),
         )),
+        SessionType::Adapter => Err(relay_error(
+            "relay.adapter_config",
+            "adapter target reached the in-process transport build; \
+             supervised members build exclusively through the wire \
+             branch",
+            Some(json!({ "target_session": context.target_session })),
+        )),
     }
 }
 

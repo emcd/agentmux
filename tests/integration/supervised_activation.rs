@@ -41,6 +41,16 @@ pub(crate) fn write_activation_config(
     let profiles = root.join("profiles");
     fs::create_dir_all(&bundles).expect("bundles dir");
     fs::create_dir_all(&profiles).expect("profiles dir");
+    // Corrected-schema registration: the adapter declares its
+    // argument keys, template kinds, fresh/resume conditional,
+    // and payload-format contract; the terminal kinds carry the
+    // fail-closed sweep default (absent = may-daemonize).
+    let argument_keys = match kind {
+        "pty" => {
+            r#"["initial-command", "resume-command", "directory", "term-protocol", "cols", "rows"]"#
+        },
+        _ => r#"["initial-command", "resume-command", "directory"]"#,
+    };
     fs::write(
         root.join("adapters.toml"),
         format!(
@@ -51,27 +61,45 @@ format-version = 1
 name = "term-live"
 executable = "{adapter_exe}"
 protocol-major = 2
+argument-keys = {argument_keys}
+required-argument-keys = ["initial-command"]
+payload-format = "paste-text"
+
+[adapters.argument-templates]
+initial-command = "command"
+resume-command = "command"
+directory = "scalar"
+
+[[adapters.conditional-arguments]]
+destination = "initial-command"
+fresh = "initial-command"
+resume = "resume-command"
 "#
         ),
     )
     .expect("adapters.toml writes");
     let counting =
         format!("sh -c 'echo run >> {}; exec cat'", counter.display());
-    let adapter_line = if registered {
-        "adapter = \"term-live\"\n"
+    if registered {
+        fs::write(
+            profiles.join("alpha-prof.toml"),
+            format!(
+                "\nformat-version = 2\nadapter = \"term-live\"\n\n[arguments]\ninitial-command = \"{counting}\"\nresume-command = \"{counting}\"\ndirectory = \"{{{{session-directory}}}}\"\n"
+            ),
+        )
+        .expect("profile writes");
+    }
+    let legacy_coder = if registered {
+        String::new()
     } else {
-        ""
+        format!(
+            "\n[[coders]]\nid = \"alpha-prof\"\n\n[coders.tmux]\ninitial-command = \"{counting}\"\nresume-command = \"{counting}\"\n"
+        )
     };
     fs::write(
-        profiles.join("alpha-prof.toml"),
-        format!(
-            "\nformat-version = 1\n{adapter_line}\n[{kind}]\ninitial-command = \"{counting}\"\nresume-command = \"{counting}\"\n"
-        ),
-    )
-    .expect("profile writes");
-    fs::write(
         root.join("coders.toml"),
-        r#"
+        format!(
+            r#"
 format-version = 1
 
 [[coders]]
@@ -80,7 +108,8 @@ id = "default"
 [coders.tmux]
 initial-command = "sh -lc 'exec sleep 45'"
 resume-command = "sh -lc 'exec sleep 45'"
-"#,
+{legacy_coder}"#
+        ),
     )
     .expect("coders.toml writes");
     fs::write(
@@ -101,6 +130,11 @@ send = "home"
     )
     .expect("policies.toml writes");
     fs::write(root.join("users.toml"), "").expect("users.toml writes");
+    let beta_ref = if registered {
+        r#"profile = "alpha-prof""#
+    } else {
+        r#"coder = "alpha-prof""#
+    };
     fs::write(
         bundles.join("party.toml"),
         format!(
@@ -117,7 +151,7 @@ policy = "default"
 [[sessions]]
 id = "beta"
 directory = "{dir}"
-profile = "alpha-prof"
+{beta_ref}
 policy = "default"
 "#,
             dir = root.display()
@@ -280,9 +314,10 @@ async fn run_activation_scenario(adapter_exe: &str, kind: &str) {
 
     // Profile-change custody (Tier-1 executed transition): drop
     // the adapter registration from beta's profile and touch the
-    // bundle file so the watcher reconciles. The live supervised
-    // generation's ownership claim (or its retained custody
-    // after teardown) must block legacy creation: no beta
+    // bundle file so the watcher reloads. Under the corrected
+    // schema an adapter-less profile refuses at load and the
+    // reload leaves the bundle unloaded — no legacy creation
+    // path exists for a profile member in any case: no beta
     // session ever appears on the relay tmux socket and the
     // counting initial command never runs again.
     let counting =
@@ -290,7 +325,7 @@ async fn run_activation_scenario(adapter_exe: &str, kind: &str) {
     fs::write(
         config_root.join("profiles/alpha-prof.toml"),
         format!(
-            "\nformat-version = 1\n\n[{kind}]\ninitial-command = \"{counting}\"\nresume-command = \"{counting}\"\n"
+            "\nformat-version = 2\n\n[arguments]\ninitial-command = \"{counting}\"\nresume-command = \"{counting}\"\ndirectory = \"{{{{session-directory}}}}\"\n"
         ),
     )
     .expect("adapter-less profile writes");
@@ -327,7 +362,12 @@ async fn run_activation_scenario(adapter_exe: &str, kind: &str) {
         );
         let log = fs::read_to_string(inscriptions_root.join("relay.log"))
             .unwrap_or_default();
-        if log.matches("\"event\":\"relay.bundle.reloaded\"").count() >= 1 {
+        if log.matches("\"event\":\"relay.bundle.reloaded\"").count() >= 1
+            || log
+                .matches("\"event\":\"relay.bundle.load_failed\"")
+                .count()
+                >= 1
+        {
             break;
         }
         assert!(
@@ -462,13 +502,15 @@ async fn supervised_tmux_starting_transition_never_dual_owns() {
     };
 
     // Remove only the registration and touch the bundle: the
-    // reconcile racing the in-flight launch must not create.
+    // reload racing the in-flight launch must not create a
+    // second payload (the corrected schema refuses the
+    // adapter-less profile at load besides).
     let counting =
         format!("sh -c 'echo run >> {}; exec cat'", counter.display());
     fs::write(
         config_root.join("profiles/alpha-prof.toml"),
         format!(
-            "\nformat-version = 1\n\n[tmux]\ninitial-command = \"{counting}\"\nresume-command = \"{counting}\"\n"
+            "\nformat-version = 2\n\n[arguments]\ninitial-command = \"{counting}\"\nresume-command = \"{counting}\"\ndirectory = \"{{{{session-directory}}}}\"\n"
         ),
     )
     .expect("adapter-less profile writes");
@@ -620,13 +662,31 @@ async fn legacy_clean_refusal_then_registered_election() {
     fs::write(
         config_root.join("profiles/alpha-prof.toml"),
         format!(
-            "\nformat-version = 1\nadapter = \"term-live\"\n\n[tmux]\ninitial-command = \"{counting}\"\nresume-command = \"{counting}\"\n"
+            "\nformat-version = 2\nadapter = \"term-live\"\n\n[arguments]\ninitial-command = \"{counting}\"\nresume-command = \"{counting}\"\ndirectory = \"{{{{session-directory}}}}\"\n"
         ),
     )
     .expect("registered profile writes");
+    // The legacy alpha-prof coder entry leaves coders.toml (dual
+    // definition would refuse) and beta switches coder= -> profile=.
+    fs::write(
+        config_root.join("coders.toml"),
+        r#"
+format-version = 1
+
+[[coders]]
+id = "default"
+
+[coders.tmux]
+initial-command = "sh -lc 'exec sleep 45'"
+resume-command = "sh -lc 'exec sleep 45'"
+"#,
+    )
+    .expect("coders.toml without alpha-prof writes");
     let bundle_path = config_root.join("bundles/party.toml");
     let mut bundle_text =
         fs::read_to_string(&bundle_path).expect("bundle reads");
+    bundle_text = bundle_text
+        .replace("coder = \"alpha-prof\"", "profile = \"alpha-prof\"");
     bundle_text.push_str("\n# corrected-profile reload trigger\n");
     fs::write(&bundle_path, bundle_text).expect("bundle touch writes");
     // Wait for the reload to land before sending: sending into
@@ -850,4 +910,84 @@ updown = "home"
         1,
         "exactly one adapter-parented seed across host + repeated up"
     );
+}
+
+/// Payload-environment delivery pin (corrected-schema parity):
+/// the member's merged environment reaches the adapter's payload
+/// (here: the tmux pane's shell sees the marker the initial
+/// command echoes), carried on the reserved channel — never as
+/// adapter argv. A missing delivery leaves the marker file empty.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn supervised_payload_environment_reaches_the_pane() {
+    if !tmux_available() {
+        return;
+    }
+    let temporary = TempDir::new().expect("tempdir");
+    let config_root = temporary.path().join("config");
+    let counter = temporary.path().join("initial-runs");
+    let marker = temporary.path().join("env-marker");
+    let roots = write_activation_config(
+        &config_root,
+        &counter,
+        env!("CARGO_BIN_EXE_agentmux-adapter-tmux"),
+        "tmux",
+        true,
+    );
+    // Rewrite beta's profile: initial command also records the
+    // payload marker it observes; the marker arrives only via
+    // the merged profile environment layer.
+    let counting = format!(
+        "sh -c 'echo run >> {}; echo $PAYLOAD_MARKER >> {}; exec cat'",
+        counter.display(),
+        marker.display()
+    );
+    fs::write(
+        config_root.join("profiles/alpha-prof.toml"),
+        format!(
+            "\nformat-version = 2\nadapter = \"term-live\"\n\n[[environment]]\nname = \"PAYLOAD_MARKER\"\nvalue = \"payload-ok-123\"\n\n[arguments]\ninitial-command = \"{counting}\"\nresume-command = \"{counting}\"\ndirectory = \"{{{{session-directory}}}}\"\n"
+        ),
+    )
+    .expect("profile with environment writes");
+    let state_root = temporary.path().join("state");
+    let inscriptions_root = temporary.path().join("inscriptions");
+    let relay_socket = state_root.join("relay.sock");
+    let _child = spawn_relay_with_fake_tmux(
+        "party",
+        &roots,
+        &state_root,
+        &inscriptions_root,
+        &resolve_tmux(),
+    );
+    {
+        let sentinel = state_root.join("relay.ready");
+        let deadline = Instant::now() + Duration::from_secs(25);
+        while !(sentinel.exists() && relay_socket.exists()) {
+            assert!(
+                Instant::now() < deadline,
+                "relay ready sentinel never appeared"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+    let deadline = Instant::now() + Duration::from_secs(25);
+    loop {
+        let seen = fs::read_to_string(&marker).unwrap_or_default();
+        if seen.contains("payload-ok-123") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "payload environment never reached the pane (marker: {seen:?}, runs: {}); inscriptions tail: {}",
+            counter_runs(&counter),
+            {
+                let log =
+                    fs::read_to_string(inscriptions_root.join("relay.log"))
+                        .unwrap_or_default();
+                let tail: Vec<&str> = log.lines().rev().take(8).collect();
+                tail.join(" | ")
+            }
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert_eq!(counter_runs(&counter), 1, "exactly one adapter seed");
 }

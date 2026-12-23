@@ -209,6 +209,7 @@ fn render_transport(transport: &ListedSessionTransport) -> &'static str {
         ListedSessionTransport::Tmux => "tmux",
         ListedSessionTransport::Acp => "acp",
         ListedSessionTransport::Pty => "pty",
+        ListedSessionTransport::Adapter => "adapter",
         ListedSessionTransport::Ui => "ui",
         ListedSessionTransport::Pubsub => "pubsub",
     }

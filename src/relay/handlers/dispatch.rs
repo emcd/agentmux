@@ -144,6 +144,7 @@ pub(in crate::relay) fn handle_global_list(
             transport: session_type.into(),
             ready,
             status: None,
+            adapter_registration: None,
         })
         .collect::<Vec<_>>();
     sessions.sort_by(|left, right| left.id.cmp(&right.id));

@@ -96,6 +96,7 @@ fn spawn_command(
     for (key, value) in environment {
         command.env(key, value);
     }
+    command.env_remove(crate::protocol::PAYLOAD_ENVIRONMENT_VARIABLE);
     match command.spawn() {
         Ok(child) => Ok(child),
         Err(error)

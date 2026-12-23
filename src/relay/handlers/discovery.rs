@@ -420,6 +420,7 @@ fn build_scoped_global_bundle(
             transport: session_type.into(),
             ready,
             status: None,
+            adapter_registration: None,
         })
         .collect::<Vec<_>>();
     principals.sort_by(|left, right| left.id.cmp(&right.id));

@@ -44,7 +44,9 @@ pub use diagnostics::{
     DIAGNOSTIC_MESSAGE_IDS_MAXIMUM, DeliveryDiagnosticContext,
     emit_delivery_progress,
 };
-pub use supervisor_config::build_supervisor_config;
+pub use supervisor_config::{
+    PAYLOAD_ENVIRONMENT_VARIABLE, build_supervisor_config,
+};
 pub use ui::{
     UiBroadcastFn, UiBroadcastStatus, UiIncomingMessage, UiOutcomePhase,
     UiPhaseFn, UiTransport, UiTransportServices,

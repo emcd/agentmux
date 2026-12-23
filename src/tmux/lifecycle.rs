@@ -209,7 +209,9 @@ fn create_member_once(
 ) -> Result<(), (CreationStage, String)> {
     let start_command = match &member.target {
         TargetConfiguration::Tmux(target) => target.start_command.as_str(),
-        TargetConfiguration::Acp(_) | TargetConfiguration::Pty(_) => {
+        TargetConfiguration::Acp(_)
+        | TargetConfiguration::Pty(_)
+        | TargetConfiguration::Adapter => {
             return Err((
                 CreationStage::PreSpawn,
                 "cannot create tmux session for non-Tmux target".to_string(),

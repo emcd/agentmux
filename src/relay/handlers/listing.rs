@@ -353,6 +353,10 @@ pub(in crate::relay) fn build_listed_bundle(
             // health folds it as not ready), but it is neither absent
             // nor a startup failure — the inscription at marking time
             // is the record, and the status here is its projection.
+            adapter_registration: member
+                .adapter
+                .as_ref()
+                .map(|record| record.registration.clone()),
             status: if delivery.member_is_deferred_for(
                 enumerate_bundle.bundle_name.as_str(),
                 enumerate_runtime_directory,
@@ -465,6 +469,10 @@ fn session_ready_for_list(
         // configured Pty members as ready once the dispatcher has a
         // Pty transport wired up.
         TargetConfiguration::Pty(_) => true,
+        // Adapter members are answered by the supervised predicate
+        // above; an adapter target without a launch record has no
+        // live generation to read.
+        TargetConfiguration::Adapter => false,
         // `ui`/`pubsub` members have no implemented startup path; they are
         // never counted ready and surface a startup failure on bundle up.
         TargetConfiguration::Ui | TargetConfiguration::Pubsub => false,
@@ -516,7 +524,6 @@ mod deferred_listing_tests {
     use super::*;
     use crate::configuration::{
         AdapterLaunchRecord, BundleMember, TargetConfiguration,
-        TmuxTargetConfiguration,
     };
     use std::path::{Path, PathBuf};
 
@@ -525,10 +532,7 @@ mod deferred_listing_tests {
             id: id.to_string(),
             name: Some(id.to_string()),
             working_directory: None,
-            target: TargetConfiguration::Tmux(TmuxTargetConfiguration {
-                start_command: "run".to_string(),
-                prompt_readiness: None,
-            }),
+            target: TargetConfiguration::Adapter,
             coder_session_id: None,
             policy_id: None,
             environment: Vec::new(),
@@ -536,6 +540,8 @@ mod deferred_listing_tests {
                 registration: "term-live".to_string(),
                 executable: PathBuf::from("/bin/true"),
                 arguments: Vec::new(),
+                payload_format: crate::configuration::PayloadFormat::PasteText,
+                payload_sweep_required: true,
             }),
         }
     }

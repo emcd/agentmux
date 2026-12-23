@@ -622,6 +622,10 @@ pub(crate) fn run_tmux_command_capture_staged(
 /// client here would otherwise start panes in the bundle runtime directory.
 fn tmux_command(tmux_socket: &Path) -> Command {
     let mut command = Command::new(resolve_tmux_program());
+    // The supervisor payload-environment channel never reaches a
+    // tmux client (or, through it, a pane): payload entries travel
+    // in the dedicated adapter server's own environment instead.
+    command.env_remove(crate::protocol::PAYLOAD_ENVIRONMENT_VARIABLE);
     match tmux_socket.parent().zip(tmux_socket.file_name()) {
         Some((directory, file_name)) => {
             command.current_dir(directory).arg("-S").arg(file_name);

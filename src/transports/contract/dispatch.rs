@@ -75,12 +75,13 @@ impl PeekDimensions {
     #[must_use]
     pub fn for_session_type(session_type: SessionType) -> Option<Self> {
         match session_type {
-            SessionType::Tmux | SessionType::Acp | SessionType::Pty => {
-                Some(Self {
-                    envelopes_max: PEEK_ENTRIES_MAX_COALESCING,
-                    canonical_bytes_max: PEEK_CANONICAL_BYTES_MAX,
-                })
-            },
+            SessionType::Tmux
+            | SessionType::Acp
+            | SessionType::Pty
+            | SessionType::Adapter => Some(Self {
+                envelopes_max: PEEK_ENTRIES_MAX_COALESCING,
+                canonical_bytes_max: PEEK_CANONICAL_BYTES_MAX,
+            }),
             // UI broadcasts one stream event per envelope and coalesces nothing,
             // so it peeks exactly one entry.
             SessionType::Ui => Some(Self {
@@ -231,12 +232,12 @@ impl TransportImpl {
     /// which selects rendering and the session-type surface.
     #[must_use]
     pub fn wire(
-        kind: SessionType,
+        format: crate::configuration::PayloadFormat,
         channel: Arc<dyn AdapterChannel>,
         delivery: DeliveryExecutorContext,
     ) -> Self {
         Self::Wire(Box::new(crate::transports::wire::WireTransport::new(
-            kind, channel, delivery,
+            format, channel, delivery,
         )))
     }
 
@@ -312,7 +313,7 @@ impl TransportImpl {
         match self {
             Self::Acp(_) => SessionType::Acp,
             Self::Tmux(_) => SessionType::Tmux,
-            Self::Wire(transport) => transport.kind(),
+            Self::Wire(_) => SessionType::Adapter,
             Self::Ui(_) => SessionType::Ui,
             Self::Pubsub => SessionType::Pubsub,
             #[cfg(feature = "pty")]

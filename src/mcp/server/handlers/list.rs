@@ -566,6 +566,7 @@ fn list_sessions_from_bundle_configuration(
             transport: member.target.session_type().into(),
             ready: false,
             status: None,
+            adapter_registration: None,
         })
         .collect::<Vec<_>>()
 }

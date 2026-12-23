@@ -40,7 +40,7 @@ pub(in crate::relay::delivery) use self::registry::{
     AsyncDeliveryRegistry, AsyncWorkerKey, WorkerDispatch, WorkerOwner,
     build_worker_key, close_worker, drop_pending_async_tasks_on_stop,
     mark_worker_fail_stopped, register_worker_if_absent, release_pending_slot,
-    task_uses_acp_transport, try_existing_worker,
+    task_is_supervised_adapter, task_uses_acp_transport, try_existing_worker,
     wait_for_async_delivery_shutdown, worker_exists, worker_stop_requested,
 };
 pub(in crate::relay) use self::registry::{

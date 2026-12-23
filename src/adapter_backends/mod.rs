@@ -20,7 +20,6 @@
 //! backends reuse leaf transport helpers (`crate::tmux` pane I/O,
 //! `crate::pty` command tokenization) as ordinary library code.
 
-pub mod launch;
 pub mod supervise;
 pub mod tmux;
 
@@ -28,3 +27,32 @@ pub mod tmux;
 pub mod pty;
 #[cfg(feature = "pty")]
 pub(crate) mod pty_terminal;
+
+/// The payload environment the supervisor handed this adapter on
+/// the reserved channel (merged member environment, JSON object),
+/// parsed once for the process lifetime. Shipped backends apply
+/// the entries to their payload only (tmux `-e` session env, pty
+/// child env, ACP agent env) and strip the channel variable from
+/// every child they spawn, so the channel itself never reaches
+/// the payload.
+pub fn payload_environment() -> &'static Vec<(String, String)> {
+    static CACHE: std::sync::OnceLock<Vec<(String, String)>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| {
+        let raw =
+            std::env::var(crate::transports::PAYLOAD_ENVIRONMENT_VARIABLE)
+                .unwrap_or_default();
+        serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(
+            &raw,
+        )
+        .map(|object| {
+            object
+                .into_iter()
+                .filter_map(|(key, value)| {
+                    value.as_str().map(|v| (key, v.to_string()))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+    })
+}
