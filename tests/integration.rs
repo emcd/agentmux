@@ -70,6 +70,8 @@ mod session_relay_stream;
 mod supervised_activation;
 #[path = "integration/supervised_held.rs"]
 mod supervised_held;
+#[path = "integration/supervised_inventory.rs"]
+mod supervised_inventory;
 #[path = "integration/supervisor_bind.rs"]
 mod supervisor_bind;
 #[path = "integration/supervisor_bind_live.rs"]

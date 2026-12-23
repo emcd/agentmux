@@ -910,84 +910,27 @@ updown = "home"
         1,
         "exactly one adapter-parented seed across host + repeated up"
     );
-}
 
-/// Payload-environment delivery pin (corrected-schema parity):
-/// the member's merged environment reaches the adapter's payload
-/// (here: the tmux pane's shell sees the marker the initial
-/// command echoes), carried on the reserved channel — never as
-/// adapter argv. A missing delivery leaves the marker file empty.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn supervised_payload_environment_reaches_the_pane() {
-    if !tmux_available() {
-        return;
-    }
-    let temporary = TempDir::new().expect("tempdir");
-    let config_root = temporary.path().join("config");
-    let counter = temporary.path().join("initial-runs");
-    let marker = temporary.path().join("env-marker");
-    let roots = write_activation_config(
-        &config_root,
-        &counter,
-        env!("CARGO_BIN_EXE_agentmux-adapter-tmux"),
-        "tmux",
-        true,
+    // Durable disposition evidence (issues/relay/105): beta's
+    // election is inscribed per member, and the pass inventory
+    // accounts for every configured member with none unaccounted.
+    let log = fs::read_to_string(inscriptions_root.join("relay.log"))
+        .unwrap_or_default();
+    assert!(
+        log.lines().any(|line| {
+            line.contains("\"event\":\"relay.startup.member\"")
+                && line.contains("\"target_session\":\"beta\"")
+                && line.contains("\"disposition\":\"elected\"")
+        }),
+        "beta's elected disposition is inscribed; tail: {}",
+        log.lines().rev().take(6).collect::<Vec<_>>().join(" | ")
     );
-    // Rewrite beta's profile: initial command also records the
-    // payload marker it observes; the marker arrives only via
-    // the merged profile environment layer.
-    let counting = format!(
-        "sh -c 'echo run >> {}; echo $PAYLOAD_MARKER >> {}; exec cat'",
-        counter.display(),
-        marker.display()
+    assert!(
+        log.lines().any(|line| {
+            line.contains("\"event\":\"relay.startup.inventory\"")
+                && line.contains("\"unaccounted\":0")
+        }),
+        "startup inventory accounts for every member; tail: {}",
+        log.lines().rev().take(6).collect::<Vec<_>>().join(" | ")
     );
-    fs::write(
-        config_root.join("profiles/alpha-prof.toml"),
-        format!(
-            "\nformat-version = 2\nadapter = \"term-live\"\n\n[[environment]]\nname = \"PAYLOAD_MARKER\"\nvalue = \"payload-ok-123\"\n\n[arguments]\ninitial-command = \"{counting}\"\nresume-command = \"{counting}\"\ndirectory = \"{{{{session-directory}}}}\"\n"
-        ),
-    )
-    .expect("profile with environment writes");
-    let state_root = temporary.path().join("state");
-    let inscriptions_root = temporary.path().join("inscriptions");
-    let relay_socket = state_root.join("relay.sock");
-    let _child = spawn_relay_with_fake_tmux(
-        "party",
-        &roots,
-        &state_root,
-        &inscriptions_root,
-        &resolve_tmux(),
-    );
-    {
-        let sentinel = state_root.join("relay.ready");
-        let deadline = Instant::now() + Duration::from_secs(25);
-        while !(sentinel.exists() && relay_socket.exists()) {
-            assert!(
-                Instant::now() < deadline,
-                "relay ready sentinel never appeared"
-            );
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    }
-    let deadline = Instant::now() + Duration::from_secs(25);
-    loop {
-        let seen = fs::read_to_string(&marker).unwrap_or_default();
-        if seen.contains("payload-ok-123") {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "payload environment never reached the pane (marker: {seen:?}, runs: {}); inscriptions tail: {}",
-            counter_runs(&counter),
-            {
-                let log =
-                    fs::read_to_string(inscriptions_root.join("relay.log"))
-                        .unwrap_or_default();
-                let tail: Vec<&str> = log.lines().rev().take(8).collect();
-                tail.join(" | ")
-            }
-        );
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
-    assert_eq!(counter_runs(&counter), 1, "exactly one adapter seed");
 }

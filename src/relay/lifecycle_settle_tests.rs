@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use super::*;
 use crate::relay::delivery::context::OwnershipClaim;
+use crate::tmux::lifecycle::CreationStage;
 
 #[test]
 fn uncertain_post_spawn_settlement_keeps_claim() {

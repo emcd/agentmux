@@ -99,9 +99,16 @@ async fn relay_send_to_configured_pubsub_member_is_refused_at_admission_and_skip
     shutdown_relay_gracefully(&mut child).await;
 
     // Nothing was accepted for pub1, so it has no queue entry and no terminal
-    // outcome: no work is authorized merely to discover the stub.
+    // outcome: no work is authorized merely to discover the stub. The
+    // startup disposition inscription for pub1 is expected (every member is
+    // accounted at bring-up) and is not a send outcome.
     assert!(
-        !inscriptions.contains("\"target_session\":\"pub1\""),
+        !inscriptions.lines().any(|line| {
+            line.contains("\"target_session\":\"pub1\"")
+                && (line.contains("\"relay.send.async.completed\"")
+                    || line.contains("\"relay.send.async.queued\"")
+                    || line.contains("\"relay.delivery.mailbox.enqueued\""))
+        }),
         "a refused pubsub target should produce no queue entry or outcome, inscriptions={inscriptions:?}"
     );
     let tmux_log = fs::read_to_string(&log_file).unwrap_or_default();

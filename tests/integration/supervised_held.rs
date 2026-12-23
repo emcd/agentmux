@@ -14,7 +14,8 @@ use super::supervised_activation::{
     counter_runs, resolve_tmux, write_activation_config,
 };
 use crate::support::relay_delivery::{
-    spawn_relay_with_fake_tmux_and_env_and_args, tmux_available,
+    spawn_relay_with_fake_tmux, spawn_relay_with_fake_tmux_and_env_and_args,
+    tmux_available,
 };
 
 /// Held-bundle pins (Tier-1 findings on the eager-startup stack):
@@ -350,7 +351,7 @@ fn write_acp_held_config(
     agentmux::configuration::ConfigurationRoots::single(root.to_path_buf())
 }
 
-fn wait_for_sentinel(state_root: &Path, relay_socket: &Path) {
+pub(super) fn wait_for_sentinel(state_root: &Path, relay_socket: &Path) {
     let sentinel = state_root.join("relay.ready");
     let deadline = Instant::now() + Duration::from_secs(25);
     while !(sentinel.exists() && relay_socket.exists()) {

@@ -2,8 +2,6 @@ use std::sync::Arc;
 use std::{collections::HashSet, path::Path, thread, time::Duration};
 
 use serde_json::json;
-use time::OffsetDateTime;
-use time::format_description::well_known::Rfc3339;
 
 use crate::configuration::{
     BundleConfiguration, BundleMember, ConfigurationRoots,
@@ -14,9 +12,7 @@ use crate::runtime::inscriptions::emit_inscription;
 use crate::runtime::paths::BundleRuntimePaths;
 
 use super::identity::canonical_session_id;
-use super::startup_state::{
-    note_session_served_successfully, prune_startup_failures_for_non_members,
-};
+use super::startup_state::prune_startup_failures_for_non_members;
 use super::stream::register_configured_session;
 use super::{
     BundleStartupReport, ReconciliationReport, RelayError, ShutdownReport,
@@ -35,7 +31,7 @@ use crate::relay::delivery::{
     wait_for_bundle_workers_stopped,
 };
 use crate::tmux::lifecycle::{
-    CreationStage, TmuxLifecycleError, cleanup_tmux_server_when_unowned,
+    TmuxLifecycleError, cleanup_tmux_server_when_unowned,
     create_member_with_retry, list_owned_sessions, prune_owned_session,
     session_exists, startup_tmux_member,
 };
@@ -296,43 +292,6 @@ pub(super) fn register_configured_bundle_principals(
     Ok(())
 }
 
-/// Loads `bundle_name` and registers its configured members as static registry
-/// shells without starting transports.
-///
-/// Used by the process-only / `--no-autostart` host path, where no `startup` or
-/// `reconcile` runs: the registry still holds every configured principal before
-/// the relay begins serving, so a declared-but-offline member is a known target
-/// rather than an unknown one.
-pub(super) fn register_configured_bundle(
-    delivery: &Arc<DeliveryContext>,
-    configuration_roots: &ConfigurationRoots,
-    bundle_name: &str,
-    runtime_directory: &Path,
-) -> Result<(), RelayError> {
-    let bundle = load_bundle_configuration(configuration_roots, bundle_name)
-        .map_err(map_config)?;
-    register_configured_bundle_principals(delivery, &bundle)?;
-    // Process-only hosting starts no transports AND admits no
-    // sends (the bundle is held until `up`): a supervised member
-    // here is HELD, not deferred — no first-send election is
-    // scheduled on this path, so the deferred spelling stays
-    // reserved for genuine deferrals. The held inscription keeps
-    // the member visible in `list` with `ready = false`; a later
-    // `up`/startup attempt discharges it (success or failure).
-    for member in &bundle.members {
-        if member.adapter.is_some() {
-            delivery.mark_member_held_for(
-                bundle_name,
-                runtime_directory,
-                member.id.as_str(),
-                "process-only host registers shells without starting \
-                 transports; bundle held until up",
-            );
-        }
-    }
-    Ok(())
-}
-
 /// Reconciles `bundle`'s configured sessions against tmux state and reports what
 /// changed alongside what is ready afterward.
 ///
@@ -463,6 +422,17 @@ pub(super) fn reconcile_loaded_bundle(
                 &bootstrap_member.id,
             )
         {
+            // Attempt begins: retire held/deferred up front.
+            delivery.clear_member_deferred_for(
+                &bundle.bundle_name,
+                runtime_directory,
+                bootstrap_member.id.as_str(),
+            );
+            delivery.clear_member_held_for(
+                &bundle.bundle_name,
+                runtime_directory,
+                bootstrap_member.id.as_str(),
+            );
             match create_member_with_retry(tmux_socket, &bootstrap_member) {
                 Ok(()) => {
                     delivery.commit_legacy_ownership_for(
@@ -485,10 +455,16 @@ pub(super) fn reconcile_loaded_bundle(
                         error.creation_stage,
                         tmux_socket,
                     );
-                    report.failed_startups.push(creation_failure_record(
-                        &bootstrap_member,
-                        &error,
-                    ));
+                    let record =
+                        creation_failure_record(&bootstrap_member, &error);
+                    emit_member_disposition(
+                        bundle.bundle_name.as_str(),
+                        bootstrap_member.id.as_str(),
+                        "failed",
+                        bootstrap_member.adapter.is_some(),
+                        Some((record.code.as_str(), record.reason.as_str())),
+                    );
+                    report.failed_startups.push(record);
                 },
             }
         }
@@ -512,6 +488,16 @@ pub(super) fn reconcile_loaded_bundle(
             let bundle_name_thread = bundle.bundle_name.clone();
             let runtime_thread = runtime_directory.to_path_buf();
             handles.push(thread::spawn(move || {
+                delivery_thread.clear_member_deferred_for(
+                    &bundle_name_thread,
+                    &runtime_thread,
+                    member.id.as_str(),
+                );
+                delivery_thread.clear_member_held_for(
+                    &bundle_name_thread,
+                    &runtime_thread,
+                    member.id.as_str(),
+                );
                 match create_member_with_retry(&tmux_socket, &member) {
                     Ok(()) => {
                         delivery_thread.commit_legacy_ownership_for(
@@ -534,7 +520,18 @@ pub(super) fn reconcile_loaded_bundle(
                             error.creation_stage,
                             &tmux_socket,
                         );
-                        Err(Box::new(creation_failure_record(&member, &error)))
+                        let record = creation_failure_record(&member, &error);
+                        emit_member_disposition(
+                            bundle_name_thread.as_str(),
+                            member.id.as_str(),
+                            "failed",
+                            member.adapter.is_some(),
+                            Some((
+                                record.code.as_str(),
+                                record.reason.as_str(),
+                            )),
+                        );
+                        Err(Box::new(record))
                     },
                 }
             }));
@@ -587,18 +584,32 @@ pub(super) fn reconcile_loaded_bundle(
         })
         .cloned()
         .collect::<Vec<_>>();
-    let (ready_session_count, mut failed_startups, elected_sessions) =
-        startup_members(
-            delivery,
-            bundle.bundle_name.as_str(),
-            runtime_directory,
-            tmux_socket,
-            &pending,
-            choices_pending_max,
-        )?;
+    let (
+        ready_session_count,
+        mut failed_startups,
+        elected_sessions,
+        clear_error,
+    ) = startup_members(
+        delivery,
+        bundle.bundle_name.as_str(),
+        runtime_directory,
+        tmux_socket,
+        &pending,
+        choices_pending_max,
+    );
     report.ready_session_count = ready_session_count;
     report.elected_sessions = elected_sessions;
     report.failed_startups.append(&mut failed_startups);
+
+    // Inventory closes before any error returns from this pass.
+    emit_startup_inventory(
+        delivery,
+        bundle.bundle_name.as_str(),
+        runtime_directory,
+        &bundle.members,
+        report.ready_session_count,
+        report.failed_startups.len(),
+    );
 
     report.failed_startups = crate::relay::persist_startup_failures(
         bundle.bundle_name.as_str(),
@@ -613,67 +624,22 @@ pub(super) fn reconcile_loaded_bundle(
         )
     })?;
 
+    if let Some(error) = clear_error {
+        return Err(error);
+    }
+
     let _ = cleanup_tmux_server_when_unowned(tmux_socket)?;
     Ok(report)
 }
 
 #[path = "lifecycle_startup_records.rs"]
 mod startup_records;
-use self::startup_records::{creation_failure_record, member_failure_record};
-
-/// Brings one configured member to ready state, or reports why it could not.
-///
-/// Settles one legacy creation attempt by creation-stage
-/// evidence: pre-spawn failures release the attempt;
-/// new-session refusals release only when the session is
-/// demonstrably absent (corroboration, never absence alone
-/// after a spawn); spawned failures commit custody (a session
-/// was created — later absence by name does not unwind it).
-fn settle_legacy_attempt(
-    delivery: &Arc<DeliveryContext>,
-    bundle_name: &str,
-    runtime_directory: &Path,
-    member_id: &str,
-    token: u64,
-    stage: CreationStage,
-    tmux_socket: &Path,
-) {
-    match stage {
-        CreationStage::PreSpawn => {
-            delivery.release_legacy_attempt_for(
-                bundle_name,
-                runtime_directory,
-                member_id,
-                token,
-            );
-        },
-        CreationStage::NewSessionRefused => {
-            if matches!(session_exists(tmux_socket, member_id), Ok(false)) {
-                delivery.release_legacy_attempt_for(
-                    bundle_name,
-                    runtime_directory,
-                    member_id,
-                    token,
-                );
-            } else {
-                delivery.commit_legacy_ownership_for(
-                    bundle_name,
-                    runtime_directory,
-                    member_id,
-                    token,
-                );
-            }
-        },
-        CreationStage::Spawned | CreationStage::UncertainPostSpawn => {
-            delivery.commit_legacy_ownership_for(
-                bundle_name,
-                runtime_directory,
-                member_id,
-                token,
-            );
-        },
-    }
-}
+pub(super) use self::startup_records::register_configured_bundle;
+use self::startup_records::{
+    clear_session_startup_failures, creation_failure_record,
+    emit_member_disposition, emit_startup_inventory, member_failure_record,
+    settle_legacy_attempt,
+};
 
 /// The single per-member bring-up step, shared by the startup pass and the
 /// reconcile/`up` pass. The two have to agree about what starting a member
@@ -848,11 +814,30 @@ fn startup_members(
     tmux_socket: &Path,
     members: &[BundleMember],
     choices_pending_max: usize,
-) -> Result<(usize, Vec<StartupFailureRecord>, Vec<String>), RelayError> {
+) -> (
+    usize,
+    Vec<StartupFailureRecord>,
+    Vec<String>,
+    Option<RelayError>,
+) {
     let mut ready_session_count = 0usize;
     let mut failed_startups = Vec::<StartupFailureRecord>::new();
     let mut elected_sessions = Vec::<String>::new();
+    // Clear errors defer: every member still gets its attempt
+    // and disposition; the outer inventory closes first.
+    let mut deferred_error: Option<RelayError> = None;
     for member in members {
+        // Attempt begins: retire held/deferred up front.
+        delivery.clear_member_deferred_for(
+            bundle_name,
+            runtime_directory,
+            member.id.as_str(),
+        );
+        delivery.clear_member_held_for(
+            bundle_name,
+            runtime_directory,
+            member.id.as_str(),
+        );
         match startup_member(
             delivery,
             bundle_name,
@@ -862,49 +847,56 @@ fn startup_members(
             choices_pending_max,
         ) {
             Ok(newly_elected) => {
-                clear_session_startup_failures(
-                    runtime_directory,
-                    member.id.as_str(),
-                )?;
-                // Serving now: any held/deferred inscription (the
-                // process-only host path) is discharged by this
-                // attempt, so `list` stops reporting it.
-                delivery.clear_member_deferred_for(
+                // Disposition before fallible bookkeeping: a
+                // clear error must not bypass this record.
+                emit_member_disposition(
                     bundle_name,
-                    runtime_directory,
                     member.id.as_str(),
-                );
-                delivery.clear_member_held_for(
-                    bundle_name,
-                    runtime_directory,
-                    member.id.as_str(),
+                    if newly_elected {
+                        "elected"
+                    } else if member.adapter.is_some() {
+                        "adopted"
+                    } else {
+                        "ready"
+                    },
+                    member.adapter.is_some(),
+                    None,
                 );
                 if newly_elected {
                     elected_sessions.push(member.id.clone());
                 }
                 ready_session_count += 1;
+                if let Err(error) = clear_session_startup_failures(
+                    runtime_directory,
+                    member.id.as_str(),
+                ) && deferred_error.is_none()
+                {
+                    deferred_error = Some(error);
+                }
             },
             Err(error) => {
-                // An attempted startup discharges a stale
-                // held/deferred inscription even on failure: the
-                // failure record below is now the member's truth,
-                // and `list` must not keep reporting a deferral
-                // for a member whose election was tried and failed.
-                delivery.clear_member_deferred_for(
+                let disposition = match error.0.as_str() {
+                    "relay.supervised_failed_stop" => "blocked",
+                    "runtime_startup_interrupted" => "aborted",
+                    _ => "failed",
+                };
+                emit_member_disposition(
                     bundle_name,
-                    runtime_directory,
                     member.id.as_str(),
-                );
-                delivery.clear_member_held_for(
-                    bundle_name,
-                    runtime_directory,
-                    member.id.as_str(),
+                    disposition,
+                    member.adapter.is_some(),
+                    Some((error.0.as_str(), error.1.as_str())),
                 );
                 failed_startups.push(member_failure_record(member, error))
             },
         }
     }
-    Ok((ready_session_count, failed_startups, elected_sessions))
+    (
+        ready_session_count,
+        failed_startups,
+        elected_sessions,
+        deferred_error,
+    )
 }
 
 fn startup_loaded_bundle(
@@ -955,7 +947,7 @@ fn startup_loaded_bundle(
     let mut members = members_for_spawn(bundle, paths);
     members.sort_by(|left, right| left.id.cmp(&right.id));
 
-    let (ready_session_count, failed_startups, _elected_sessions) =
+    let (ready_session_count, failed_startups, _elected_sessions, clear_error) =
         startup_members(
             delivery,
             bundle.bundle_name.as_str(),
@@ -963,31 +955,24 @@ fn startup_loaded_bundle(
             tmux_socket,
             &members,
             choices_pending_max,
-        )?;
+        );
+
+    emit_startup_inventory(
+        delivery,
+        bundle.bundle_name.as_str(),
+        runtime_directory,
+        &bundle.members,
+        ready_session_count,
+        failed_startups.len(),
+    );
+    if let Some(error) = clear_error {
+        return Err(error);
+    }
 
     Ok(BundleStartupReport {
         ready_session_count,
         failed_startups,
     })
-}
-
-fn clear_session_startup_failures(
-    runtime_directory: &Path,
-    session_id: &str,
-) -> Result<(), RelayError> {
-    note_session_served_successfully(runtime_directory, session_id).map_err(|reason| {
-        relay_error(
-            "internal_unexpected_failure",
-            "failed to clear startup failure history after successful session startup",
-            Some(json!({"session_id": session_id, "cause": reason})),
-        )
-    })
-}
-
-fn startup_timestamp() -> String {
-    OffsetDateTime::now_utc()
-        .format(&Rfc3339)
-        .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_string())
 }
 
 #[cfg(test)]
