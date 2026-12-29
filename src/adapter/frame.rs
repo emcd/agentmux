@@ -353,6 +353,23 @@ fn rendezvous(
     true
 }
 
+/// Waits for one pre-bind gate permit with shutdown release: polls
+/// the gate on a short timeout so a set done flag releases the
+/// reader even while the gate sender still lives. Returns false
+/// when the run loop is gone or the gate has disconnected.
+fn wait_gate(gate: &Receiver<()>, done: &AtomicBool) -> bool {
+    loop {
+        if done.load(Ordering::Acquire) {
+            return false;
+        }
+        match gate.recv_timeout(Duration::from_millis(1)) {
+            Ok(()) => return true,
+            Err(mpsc::RecvTimeoutError::Timeout) => {},
+            Err(mpsc::RecvTimeoutError::Disconnected) => return false,
+        }
+    }
+}
+
 /// Gated NDJSON reader; see run-loop documentation for the
 /// ordering, handoff, and budget rules.
 pub(crate) fn read_loop(
@@ -471,13 +488,10 @@ pub(crate) fn read_loop(
                     ) {
                         return;
                     }
-                    if !installed.load(Ordering::Acquire) {
-                        if done.load(Ordering::Acquire) {
-                            return;
-                        }
-                        if gate.recv().is_err() {
-                            return;
-                        }
+                    if !installed.load(Ordering::Acquire)
+                        && !wait_gate(&gate, done)
+                    {
+                        return;
                     }
                     let installed_now = installed.load(Ordering::Acquire);
                     // Snapshot cap: the run loop only releases budget
@@ -627,10 +641,7 @@ pub(crate) fn read_loop(
             // The run loop answers every pre-install frame it receives;
             // a dropped gate or a set done flag means the run loop is
             // gone.
-            if done.load(Ordering::Acquire) {
-                return;
-            }
-            if gate.recv().is_err() {
+            if !wait_gate(&gate, done) {
                 return;
             }
         }
