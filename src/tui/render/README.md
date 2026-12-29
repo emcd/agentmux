@@ -43,7 +43,12 @@ purely for reads, never for writes.
 - `communication.rs`
   - `render_communication_mode`, the chat history pane, the compose
     pane (`To` + `Message`), and the per-session `Recipient` rendering
-    shared with the picker.
+    shared with the picker. Its one inline `#[cfg(test)]` test is the
+    documented exception, on the same grounds as the overlay
+    renderers: the renderer is crate-private by design and no public
+    interface reaches it. The test pins the newest turn's row against
+    the Compose border in the rendered buffer, which is what a wide
+    character turn pushing it off the pane would break.
 - `interaction.rs`
   - `render_interaction_mode`, the target header, the look snapshot
     pane (tmux line-mode and ACP structured-entry-mode rendering),

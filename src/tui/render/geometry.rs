@@ -2,6 +2,8 @@ use ratatui::{
     layout::{Alignment, Constraint, Direction, Layout, Rect},
     widgets::{Block, Borders},
 };
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 use super::super::state::AppState;
 use super::frame::{WORKBENCH_MIN_CHAT_HEIGHT, WORKBENCH_MIN_COMPOSE_HEIGHT};
@@ -162,24 +164,30 @@ pub(super) fn compose_message_visible_start(
         .min(max_start)
 }
 
+/// Wraps `text` into lines of at most `width` display columns.
+///
+/// Width is measured the way ratatui's `Paragraph` reflow measures it —
+/// grapheme clusters at their unicode display width — not in chars. The
+/// callers pre-wrap so scroll windows can count rows, then hand the lines
+/// to a wrapping `Paragraph`; if the two measurements disagree (a wide
+/// character occupies two columns but counted as one char), the paragraph
+/// re-wraps a line into two visual rows and the window's last lines fall
+/// off the pane's bottom edge.
 pub(super) fn wrap_text(text: &str, width: usize) -> Vec<String> {
     if width == 0 || text.is_empty() {
-        return vec![text.to_string()];
-    }
-    if text.chars().count() <= width {
         return vec![text.to_string()];
     }
     let mut wrapped = Vec::<String>::new();
     let mut current = String::new();
     let mut current_width = 0usize;
-    for character in text.chars() {
-        if current_width >= width {
-            wrapped.push(current);
-            current = String::new();
+    for grapheme in text.graphemes(true) {
+        let grapheme_width = grapheme.width();
+        if current_width + grapheme_width > width && current_width > 0 {
+            wrapped.push(std::mem::take(&mut current));
             current_width = 0;
         }
-        current.push(character);
-        current_width += 1;
+        current.push_str(grapheme);
+        current_width += grapheme_width;
     }
     if !current.is_empty() {
         wrapped.push(current);
