@@ -65,6 +65,11 @@ tokio = { version = "1.44.1", features = [
     "time",
 ] }
 toml = "0.8.23"
+# Same grapheme/width measurement ratatui's Paragraph reflow uses, so
+# pre-wrapped lines never re-wrap into extra visual rows. See
+# `tui::render::geometry::wrap_text`.
+unicode-segmentation = "1.14.0"
+unicode-width = "0.2.0"
 uuid = { version = "1.18.1", features = ["v4"] }
 
 [features]

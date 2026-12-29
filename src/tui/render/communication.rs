@@ -156,3 +156,80 @@ fn resolve_peer(session_id: &str, recipients: &[Recipient]) -> String {
         None => format!("<{session_id}>"),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use ratatui::{Terminal, backend::TestBackend};
+
+    use super::*;
+    use crate::tui::state::{ChatHistoryEntry, TuiLaunchOptions};
+
+    fn rendered_rows(state: &mut AppState) -> Vec<String> {
+        let mut terminal =
+            Terminal::new(TestBackend::new(80, 24)).expect("terminal");
+        terminal
+            .draw(|frame| super::super::frame::render(frame, state))
+            .expect("draw communication mode");
+        let buffer = terminal.backend().buffer().clone();
+        (0..buffer.area.height)
+            .map(|row| {
+                (0..buffer.area.width)
+                    .map(|column| buffer[(column, row)].symbol())
+                    .collect::<String>()
+            })
+            .collect()
+    }
+
+    // The renderer is crate-private by design and no public interface
+    // reaches it, so the regression is pinned at the buffer: a wide
+    // character turn must not push the newest turn past the chat pane's
+    // bottom edge, where the Compose border begins.
+    #[test]
+    fn newest_turn_stays_visible_above_compose_after_a_wide_turn() {
+        let mut state = AppState::new(TuiLaunchOptions {
+            namespace: "agentmux".to_string(),
+            sender_session: "tui".to_string(),
+            relay_socket: std::path::PathBuf::from(
+                "/tmp/agentmux-communication-render.sock",
+            ),
+            look_lines: None,
+            available_bundles: vec!["agentmux".to_string()],
+            bindings: None,
+            color_scheme: crate::tui::ResolvedColorScheme::default(),
+            selection: Default::default(),
+        });
+        for index in 0..5 {
+            state.chat_history.push_front(ChatHistoryEntry {
+                direction: ChatHistoryDirection::Incoming,
+                peer_session: "peer".to_string(),
+                body: format!("fill ascii line number {index}"),
+            });
+        }
+        state.chat_history.push_front(ChatHistoryEntry {
+            direction: ChatHistoryDirection::Incoming,
+            peer_session: "peer".to_string(),
+            body: "你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界".to_string(),
+        });
+        state.chat_history.push_front(ChatHistoryEntry {
+            direction: ChatHistoryDirection::Incoming,
+            peer_session: "peer".to_string(),
+            body: "NEWEST-MESSAGE-MARKER".to_string(),
+        });
+
+        let rows = rendered_rows(&mut state);
+        let newest_row = rows
+            .iter()
+            .position(|row| row.contains("NEWEST-MESSAGE-MARKER"))
+            .unwrap_or_else(|| {
+                panic!("newest turn is rendered:\n{}", rows.join("\n"))
+            });
+        let compose_row = rows
+            .iter()
+            .position(|row| row.contains("Compose"))
+            .expect("compose border is rendered");
+        assert!(
+            newest_row < compose_row,
+            "newest turn sits above the Compose border"
+        );
+    }
+}
