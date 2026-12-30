@@ -5,15 +5,48 @@ use super::super::BoundAdapter;
 use super::{config_for, holder_alive};
 use crate::relay::supervisor::process::{LaunchOutcome, SupervisedProcess};
 
+/// Portable escape helper: a process that establishes its own
+/// session (validated before the pid receipt is published),
+/// closes protocol stdout, and sleeps. External `setsid` binaries
+/// are not portable across unix hosts (absent on macOS), and
+/// discarding helper stderr turns launch failures into receipt
+/// timeouts; this helper keeps stderr in a sibling file the
+/// receipt waits surface on failure. All other inherited fds
+/// (including the containment write end) stay open.
+#[cfg(unix)]
+fn write_daemon_helper(dir: &std::path::Path) -> std::path::PathBuf {
+    let status = std::process::Command::new("python3")
+        .arg("-c")
+        .arg("")
+        .status()
+        .expect("escape helper python3 must launch");
+    assert!(status.success(), "escape helper python3 must run");
+    let path = dir.join("daemon.py");
+    std::fs::write(
+        &path,
+        "import os, sys, time\n\
+         os.setsid()\n\
+         if os.getsid(0) != os.getpid():\n\
+         \x20   sys.stderr.write('escape helper did not establish a new session\\n')\n\
+         \x20   sys.exit(3)\n\
+         with open(sys.argv[1], 'w') as f:\n\
+         \x20   f.write(str(os.getpid()))\n\
+         time.sleep(30)\n",
+    )
+    .expect("daemon helper writes");
+    path
+}
+
 /// shape): leader waits on an intermediate shell, which
 /// backgrounds a setsid'd daemon that closes stdout/stderr.
 /// Receipt pids land in `dir` via the `PAYLOAD_DIR` env var.
 #[cfg(unix)]
 fn daemon_tree(dir: &std::path::Path) -> std::path::PathBuf {
+    write_daemon_helper(dir);
     let intermediate = dir.join("intermediate.sh");
     std::fs::write(
         &intermediate,
-        "#!/bin/sh\nsetsid sh -c 'echo $$ > \"$PAYLOAD_DIR/daemon.pid\"; exec sleep 30' >&- 2>/dev/null &\nwait\n",
+        "#!/bin/sh\npython3 \"$PAYLOAD_DIR/daemon.py\" \"$PAYLOAD_DIR/daemon.pid\" >&- 2>\"$PAYLOAD_DIR/daemon.stderr\" &\nwait\n",
     )
     .expect("intermediate script writes");
     let leader = dir.join("leader.sh");
@@ -44,7 +77,13 @@ fn wait_pid_file(path: &std::path::Path) -> u32 {
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    panic!("pid receipt {} never landed", path.display());
+    let stderr_path = path.with_extension("stderr");
+    let detail = std::fs::read_to_string(&stderr_path).unwrap_or_default();
+    panic!(
+        "pid receipt {} never landed; helper stderr: {}",
+        path.display(),
+        detail.trim(),
+    );
 }
 
 // Linux only: only Linux supplies a stable identity carrier
@@ -192,10 +231,11 @@ fn sweep_enumeration_failure_downgrades_without_certifying() {
 /// the chain is already lost when teardown later captures.
 #[cfg(unix)]
 fn daemon_tree_exited_leader(dir: &std::path::Path) -> std::path::PathBuf {
+    write_daemon_helper(dir);
     let intermediate = dir.join("intermediate.sh");
     std::fs::write(
         &intermediate,
-        "#!/bin/sh\nsetsid sh -c 'echo $$ > \"$PAYLOAD_DIR/daemon.pid\"; exec sleep 30' >&- 2>/dev/null &\nwait\n",
+        "#!/bin/sh\npython3 \"$PAYLOAD_DIR/daemon.py\" \"$PAYLOAD_DIR/daemon.pid\" >&- 2>\"$PAYLOAD_DIR/daemon.stderr\" &\nwait\n",
     )
     .expect("intermediate script writes");
     let leader = dir.join("leader.sh");
@@ -231,67 +271,60 @@ fn sweep_chain_lost_before_capture_downgrades() {
         "PAYLOAD_DIR".to_string(),
         dir.path().to_string_lossy().into_owned(),
     )];
-    let process = match SupervisedProcess::spawn(&config) {
+    let mut process = match SupervisedProcess::spawn(&config) {
         LaunchOutcome::Launched(child) => child,
         LaunchOutcome::Refused(failure) => {
             panic!("leader spawns: {}", failure.reason)
         },
     };
-    let owner = InstanceId::fresh();
-    let bound =
-        BoundAdapter::assemble(1, "alpha".to_string(), process, &owner);
     let daemon_pid = wait_pid_file(&dir.path().join("daemon.pid"));
-    // The leader exits at once; by teardown time the candidate
-    // chain has already reparented out of ppid reach. Capture
-    // must fail closed (root already exited), never certify an
-    // empty sweep over a live daemon.
+    // The leader exits at once; by capture time the candidate
+    // chain has already reparented out of ppid reach. Waiting
+    // for both receipts before assembling makes that ordering
+    // deterministic: capture must fail closed (root already
+    // exited), never certify an empty sweep over a live daemon,
+    // and never pin a partial chain whose daemon launched after
+    // capture.
     for _ in 0..100 {
-        if bound.has_exited() == Some(true) {
+        if process.has_exited() == Some(true) {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     assert_eq!(
-        bound.has_exited(),
+        process.has_exited(),
         Some(true),
-        "leader exits before teardown (chain lost pre-capture)"
+        "leader exits before capture (chain lost pre-capture)"
     );
+    let owner = InstanceId::fresh();
+    let bound =
+        BoundAdapter::assemble(1, "alpha".to_string(), process, &owner);
     assert!(
         holder_alive(daemon_pid),
         "escaped daemon is alive before teardown"
     );
-    // Safety property (either race outcome is honest): never
-    // Positive while the payload lives. If the assemble-time
-    // capture pinned the chain before the leader exited, the
-    // sweep cleans the daemon up — cleanup evidence only: the
-    // owner verdict for sweep-required deployments still
-    // downgrades (never Positive on ppid evidence), so a
-    // Negative teardown with the daemon dead and no latch is
-    // the third, valid outcome beside latched downgrade and
-    // live-payload negative. If the chain was already lost,
-    // enumeration fails closed (latched) with the daemon alive.
     let ceased = bound.teardown(std::time::Duration::from_secs(2));
-    if ceased {
-        assert!(
-            !holder_alive(daemon_pid),
-            "certification only after proven cleanup"
-        );
-    } else if holder_alive(daemon_pid) {
-        let failed = bound
-            .inner
-            .lock()
-            .expect("adapter poisoned")
-            .process
-            .payload_enumeration_failed();
-        assert!(
-            failed,
-            "negative verdict over a live payload is a latched downgrade"
-        );
-    }
-    // else: daemon dead, teardown Negative, no latch — swept
-    // cleanup evidence with owner-level downgrade. Honest;
-    // the never-Positive-while-alive property is asserted
-    // below regardless of which outcome the race produced.
+    assert!(!ceased, "latched downgrade never certifies cessation");
+    let failed = bound
+        .inner
+        .lock()
+        .expect("adapter poisoned")
+        .process
+        .payload_enumeration_failed();
+    #[cfg(target_os = "linux")]
+    let proc_state =
+        std::fs::read_to_string(format!("/proc/{daemon_pid}/stat"))
+            .map(|stat| {
+                stat.split_whitespace().nth(2).unwrap_or("?").to_string()
+            })
+            .unwrap_or_else(|error| format!("unreadable: {error}"));
+    #[cfg(not(target_os = "linux"))]
+    let proc_state = "n/a".to_string();
+    assert!(
+        failed,
+        "negative verdict over a live payload is a latched downgrade \
+         (daemon pid {daemon_pid} proc state: {proc_state})",
+    );
     assert!(
         !bound.generation_ceased() || !holder_alive(daemon_pid),
         "no Positive while the payload lives"
@@ -311,15 +344,17 @@ fn sweep_chain_lost_before_capture_downgrades() {
 }
 
 /// Writes the post-bind intermediate fixture: the leader waits
-/// on an intermediate shell that (after a delay letting binding
-/// track it) launches a setsid'd fd-less daemon and exits,
-/// reparenting the daemon to init while the leader stays alive.
+/// on an intermediate shell that (once the parent releases it,
+/// after binding tracked it) launches a setsid'd fd-less daemon
+/// and exits, reparenting the daemon to init while the leader
+/// stays alive.
 #[cfg(unix)]
 fn daemon_tree_post_bind_helper(dir: &std::path::Path) -> std::path::PathBuf {
+    write_daemon_helper(dir);
     let intermediate = dir.join("intermediate.sh");
     std::fs::write(
         &intermediate,
-        "#!/bin/sh\necho $$ > \"$PAYLOAD_DIR/intermediate.pid\"\nsleep 1\nsetsid sh -c 'echo $$ > \"$PAYLOAD_DIR/daemon.pid\"; exec sleep 30' >&- 2>/dev/null &\nexit 0\n",
+        "#!/bin/sh\necho $$ > \"$PAYLOAD_DIR/intermediate.pid\"\ni=0\nwhile [ ! -f \"$PAYLOAD_DIR/intermediate.release\" ] && [ \"$i\" -lt 30 ]; do sleep 1; i=$((i + 1)); done\n[ -f \"$PAYLOAD_DIR/intermediate.release\" ] || exit 3\npython3 \"$PAYLOAD_DIR/daemon.py\" \"$PAYLOAD_DIR/daemon.pid\" >&- 2>\"$PAYLOAD_DIR/daemon.stderr\" &\nexit 0\n",
     )
     .expect("intermediate script writes");
     let leader = dir.join("leader.sh");
@@ -380,9 +415,13 @@ fn sweep_never_certifies_post_bind_intermediate_payload() {
             "intermediate tracked at binding: {captured:?}"
         );
     }
-    // After binding the helper launches the escaped fixture and
-    // exits; the daemon reparents to init while the leader (and
-    // the retained root identity) stay alive.
+    // Release the intermediate only now that binding (and the
+    // Linux capture check above) has observed it: it launches
+    // the escaped fixture and exits; the daemon reparents to
+    // init while the leader (and the retained root identity)
+    // stay alive.
+    std::fs::write(dir.path().join("intermediate.release"), "")
+        .expect("release intermediate");
     let daemon_pid = wait_pid_file(&dir.path().join("daemon.pid"));
     // The intermediate exits and lingers as a zombie under the
     // exec'd leader (which never waits it), so liveness here is

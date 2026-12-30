@@ -62,21 +62,128 @@ fn invalid_config_refuses_before_spawn() {
     }
 }
 
+/// Plugs free descriptors below `target` with `/dev/null` reads
+/// held for the caller's scope, so the next spawn's descriptor
+/// allocation (containment read end, stdio pipes, error socket)
+/// lands in the free run ending at fd 17 — the layout under
+/// which a fixed containment target would overwrite the spawn
+/// error-reporting socket. Already-occupied descriptors are left
+/// untouched; the returned guards restore the layout on drop.
+#[cfg(unix)]
+fn occupy_fds_below(target: i32) -> Vec<std::fs::File> {
+    let mut held = Vec::new();
+    for fd in 3..target {
+        let occupied = unsafe { libc::fcntl(fd, libc::F_GETFD) } >= 0;
+        if !occupied
+            && let Ok(file) =
+                std::fs::OpenOptions::new().read(true).open("/dev/null")
+        {
+            held.push(file);
+        }
+    }
+    held
+}
+
 #[test]
 fn missing_binary_is_launch_permanent() {
     let _serial = super::super::GROUP_TEST_SERIALIZER
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
+    #[cfg(unix)]
+    let _layout = occupy_fds_below(11);
     let mut missing = config();
     missing.executable = "/nonexistent/agentmux-adapter-probe".to_string();
     match SupervisedProcess::spawn(&missing) {
         LaunchOutcome::Refused(failure) => {
             assert!(failure.is_permanent());
         },
-        LaunchOutcome::Launched(_) => {
-            panic!("missing binary must refuse")
+        LaunchOutcome::Launched(mut child) => {
+            panic!(
+                "missing binary must refuse: spawned {child:?} \
+                 has_exited={:?} wait={:?}",
+                child.has_exited(),
+                child.wait(),
+            )
         },
     }
+}
+
+/// Under the forced layout, a successful launch still parks the
+/// containment write end where descendants inherit it: EOF stays
+/// open while a background grandchild lives (past the leader's
+/// own lifetime accounting) and closes only once leader and
+/// grandchild are both gone.
+#[cfg(unix)]
+#[test]
+fn containment_retained_through_descendant_under_forced_layout() {
+    let _serial = super::super::GROUP_TEST_SERIALIZER
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _layout = occupy_fds_below(11);
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let script_path = dir.path().join("leader.sh");
+    std::fs::write(
+        &script_path,
+        "#!/bin/sh\nsleep 30 &\necho $! > \"$PAYLOAD_DIR/grandchild.pid\"\nwait\n",
+    )
+    .expect("leader script writes");
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut permissions = std::fs::metadata(&script_path)
+            .expect("script exists")
+            .permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&script_path, permissions)
+            .expect("script executable");
+    }
+    let mut cfg = config();
+    cfg.executable = script_path.to_string_lossy().into_owned();
+    cfg.env = vec![(
+        "PAYLOAD_DIR".to_string(),
+        dir.path().to_string_lossy().into_owned(),
+    )];
+    let mut child = SupervisedProcess::spawn(&cfg).expect_launched();
+    let containment_file = child
+        .take_containment()
+        .expect("spawn provides containment read end");
+    let mut reader =
+        PipeReader::new(containment_file).expect("containment nonblocking");
+    let pid_path = dir.path().join("grandchild.pid");
+    let mut grandchild_pid = None;
+    for _ in 0..200 {
+        if let Ok(parsed) = std::fs::read_to_string(&pid_path)
+            .unwrap_or_default()
+            .trim()
+            .parse::<u32>()
+        {
+            grandchild_pid = Some(parsed);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let grandchild_pid = grandchild_pid.expect("grandchild pid receipt lands");
+    assert_eq!(
+        reader.is_eof(),
+        Some(false),
+        "leader and grandchild hold the containment write end",
+    );
+    // SAFETY: signaling the fixture's own grandchild pid.
+    unsafe {
+        libc::kill(grandchild_pid as libc::pid_t, libc::SIGKILL);
+    }
+    let mut eof_seen = false;
+    for _ in 0..200 {
+        if reader.is_eof() == Some(true) {
+            eof_seen = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    assert!(
+        eof_seen,
+        "containment closes once leader and grandchild are gone",
+    );
+    child.terminate();
 }
 
 #[cfg(unix)]
@@ -470,6 +577,35 @@ fn child_open_validates_identity_without_forking() {
     assert!(!dir.exists(), "teardown leaves no rendezvous behind");
 }
 
+/// Portable escape daemon: establishes its own session
+/// (validated before the pid receipt), closes protocol stdout
+/// (via the invoking redirect), retains stderr in a sibling
+/// file, and sleeps. External `setsid` binaries are not
+/// portable across unix hosts.
+#[cfg(unix)]
+fn write_daemon_helper(dir: &std::path::Path) -> std::path::PathBuf {
+    let status = std::process::Command::new("python3")
+        .arg("-c")
+        .arg("")
+        .status()
+        .expect("escape helper python3 must launch");
+    assert!(status.success(), "escape helper python3 must run");
+    let path = dir.join("daemon.py");
+    std::fs::write(
+        &path,
+        "import os, sys, time\n\
+         os.setsid()\n\
+         if os.getsid(0) != os.getpid():\n\
+         \x20   sys.stderr.write('escape helper did not establish a new session\\n')\n\
+         \x20   sys.exit(3)\n\
+         with open(sys.argv[1], 'w') as f:\n\
+         \x20   f.write(str(os.getpid()))\n\
+         time.sleep(30)\n",
+    )
+    .expect("daemon helper writes");
+    path
+}
+
 /// Writes the daemon-tree fixture: a leader script that stays
 /// alive waiting on an intermediate shell, which backgrounds a
 /// setsid'd daemon (`sleep`) that closes stdout/stderr. Receipt
@@ -481,10 +617,11 @@ fn daemon_tree(
     dir: &std::path::Path,
     leader_waits: bool,
 ) -> std::path::PathBuf {
+    write_daemon_helper(dir);
     let intermediate = dir.join("intermediate.sh");
     std::fs::write(
         &intermediate,
-        "#!/bin/sh\nsetsid sh -c 'echo $$ > \"$PAYLOAD_DIR/daemon.pid\"; exec sleep 30' >&- 2>/dev/null &\nwait\n",
+        "#!/bin/sh\npython3 \"$PAYLOAD_DIR/daemon.py\" \"$PAYLOAD_DIR/daemon.pid\" >&- 2>\"$PAYLOAD_DIR/daemon.stderr\" &\nwait\n",
     )
     .expect("intermediate script writes");
     let leader = dir.join("leader.sh");
@@ -522,7 +659,13 @@ fn wait_pid_file(path: &std::path::Path) -> u32 {
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    panic!("pid receipt {} never landed", path.display());
+    let stderr_path = path.with_extension("stderr");
+    let detail = std::fs::read_to_string(&stderr_path).unwrap_or_default();
+    panic!(
+        "pid receipt {} never landed; helper stderr: {}",
+        path.display(),
+        detail.trim(),
+    );
 }
 
 /// Whether a pid currently exists (null signal; ESRCH is the

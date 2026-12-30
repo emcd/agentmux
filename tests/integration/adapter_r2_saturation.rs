@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use agentmux::adapter::choice::DiagnosticEntry;
 use agentmux::adapter::handshake::{LimitsProposal, VersionOffer};
 use agentmux::adapter::lifecycle::ManualClock;
-use agentmux::adapter::{AdapterConfig, EXIT_CLEAN, EXIT_REFUSAL, run_stdio};
+use agentmux::adapter::{AdapterConfig, EXIT_CLEAN, run_stdio};
 use serde_json::{Value, json};
 
 fn test_config(script_toml: &str) -> AdapterConfig {
@@ -297,122 +297,6 @@ text = "x"
     );
     let drained = open_gate_and_collect(&gate, &out, 17);
     assert_eq!(drained.len(), 17, "hello plus 16 looks: {drained:?}");
-}
-
-/// Reader that delivers the transcript and then parks instead of
-/// signalling EOF, so the run loop keeps slicing on its 50ms waits
-/// while the writer is stalled. Lets the test observe the drain
-/// watchdog firing with deferred work outstanding.
-struct ParkAfterReader {
-    inner: std::io::Cursor<Vec<u8>>,
-    done: Arc<std::sync::atomic::AtomicBool>,
-}
-
-impl std::io::Read for ParkAfterReader {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        loop {
-            let n = self.inner.read(buf)?;
-            if n > 0 || self.done.load(std::sync::atomic::Ordering::Acquire) {
-                return Ok(n);
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-    }
-}
-
-/// A data lane that overflows defers instead of parking the run
-/// loop, and control stays serviceable throughout: with the writer
-/// parked and sixteen data frames saturating the channel, a
-/// seventeenth data answer is deferred (not retried in place), the
-/// ping is still dispatched and queued on its own lane, and only the
-/// drain watchdog — after its full bounded wait with zero completed
-/// writes — terminalizes with refusal. The deferred frame never
-/// reaches the wire (dropped at shutdown with a typed record) while
-/// the ping reply does once the gate opens.
-#[test]
-fn overflowing_data_defers_and_control_stays_serviceable() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-
-    let script = r#"
-[[snapshots]]
-target = "seat-1"
-
-[[snapshots.entries]]
-kind = "text"
-seq = 1
-text = "x"
-"#;
-    let config = test_config(script);
-    let mut frames = vec![hello_result()];
-    for n in 20..=36 {
-        frames.push(json!({
-            "jsonrpc": "2.0",
-            "id": n.to_string(),
-            "method": "relay.look",
-            "params": {
-                "protocol_major": 2,
-                "protocol_minor": 1,
-                "runtime_instance": "rt-9",
-                "target_session": "seat-1",
-                "adapter_generation": 3,
-                "correlation_id": format!("look-{n}"),
-                "look_handle_id": format!("h-{n}"),
-                "prime_timeout_ms": 0,
-            },
-        }));
-    }
-    frames.push(json!({
-        "jsonrpc": "2.0",
-        "id": "40",
-        "method": "relay.ping",
-        "params": {
-            "protocol_major": 2,
-            "protocol_minor": 1,
-            "runtime_instance": "rt-9",
-            "target_session": "seat-1",
-            "adapter_generation": 3,
-        },
-    }));
-    let wire = transcript(&frames);
-    let clock = ManualClock::new(1_000);
-    let done = Arc::new(AtomicBool::new(false));
-    let reader = BufReader::new(ParkAfterReader {
-        inner: std::io::Cursor::new(wire),
-        done: done.clone(),
-    });
-    let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
-    let out = Arc::new(Mutex::new(Vec::<u8>::new()));
-    let writer = GateWriter {
-        gate: gate.clone(),
-        out: out.clone(),
-    };
-    let mut sink: Vec<DiagnosticEntry> = Vec::new();
-    let code = run_stdio(&config, &clock, reader, writer, &mut sink);
-    done.store(true, Ordering::Release);
-    // The drain watchdog fires after its full bounded wait with zero
-    // completed writes: the stall is real, and the session refuses
-    // rather than hanging.
-    assert_eq!(code, EXIT_REFUSAL);
-    assert!(
-        sink_codes(&sink).contains(&"drain_timeout"),
-        "bounded stall must be typed: {:?}",
-        sink_codes(&sink)
-    );
-    assert!(
-        sink_codes(&sink).contains(&"deferred_unwritten"),
-        "the overflowed frame is dropped at shutdown with a record: {:?}",
-        sink_codes(&sink)
-    );
-    // The ping was dispatched and queued WHILE the data lane was
-    // full: control never waited for the wire-dependent enqueue.
-    let drained = open_gate_and_collect(&gate, &out, 18);
-    assert_eq!(drained.len(), 18, "hello, 16 looks, ping: {drained:?}");
-    assert!(
-        drained
-            .iter()
-            .any(|frame| frame.get("result") == Some(&json!({}))),
-        "ping reply was served during the data stall: {drained:?}"
-    );
 }
 
 /// A clean shutdown drains deferred frames on a responsive

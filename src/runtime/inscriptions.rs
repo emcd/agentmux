@@ -319,35 +319,227 @@ fn forward_journal(record: &str) {
         let Some(Some(sink)) = JOURNAL_SINK.get() else {
             return;
         };
-        let datagram = format!(
-            "PRIORITY=3\nSYSLOG_IDENTIFIER=agentmux\nMESSAGE={}\n",
-            record.trim_end()
+        forward_journal_datagram(
+            &sink.socket,
+            record,
+            &JOURNAL_SENDS,
+            &JOURNAL_SEND_FAILURES,
+            &emit_inscription,
         );
-        match sink.socket.send(datagram.as_bytes()) {
-            Ok(_) => {
-                JOURNAL_SENDS.fetch_add(1, Ordering::Relaxed);
-            },
-            Err(cause) => {
-                let failures =
-                    JOURNAL_SEND_FAILURES.fetch_add(1, Ordering::Relaxed) + 1;
-                if failures == 1 {
-                    emit_inscription(
-                        "relay.journal_sink.unhealthy",
-                        &json!({
-                            "reason": format!(
-                                "journal send failed: {cause}"
-                            ),
-                            "send_failures": failures,
-                            "send_successes": JOURNAL_SENDS
-                                .load(Ordering::Relaxed),
-                        }),
-                    );
-                }
-            },
-        }
     }
     #[cfg(not(unix))]
     {
         let _ = record;
+    }
+}
+
+/// Sends one mirror datagram over `socket`, counting the outcome in
+/// the given counters and reporting through `report` on the first
+/// failure only. Production passes the process counters and the
+/// durable inscription emitter; tests pass local counters and a
+/// collector so the accounting is exercised without shared state.
+#[cfg(unix)]
+fn forward_journal_datagram(
+    socket: &std::os::unix::net::UnixDatagram,
+    record: &str,
+    sends: &AtomicU64,
+    failures: &AtomicU64,
+    report: &dyn Fn(&str, &Value),
+) {
+    let datagram = format!(
+        "PRIORITY=3\nSYSLOG_IDENTIFIER=agentmux\nMESSAGE={}\n",
+        record.trim_end()
+    );
+    match socket.send(datagram.as_bytes()) {
+        Ok(_) => {
+            sends.fetch_add(1, Ordering::Relaxed);
+        },
+        Err(cause) => {
+            let failures = failures.fetch_add(1, Ordering::Relaxed) + 1;
+            if failures == 1 {
+                report(
+                    "relay.journal_sink.unhealthy",
+                    &json!({
+                        "reason": format!("journal send failed: {cause}"),
+                        "send_failures": failures,
+                        "send_successes": sends.load(Ordering::Relaxed),
+                    }),
+                );
+            }
+        },
+    }
+}
+
+/// Journal-health tests: one test function by the inline-test rule.
+/// The sink seam is crate-private by design, so the pin lives here.
+#[cfg(all(test, unix))]
+mod journal_health_tests {
+    use std::io;
+    use std::os::unix::net::UnixDatagram;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use serde_json::Value;
+
+    use super::forward_journal_datagram;
+
+    type Reports = Arc<Mutex<Vec<(String, Value)>>>;
+
+    fn collector() -> (Reports, impl Fn(&str, &Value)) {
+        let reports: Reports = Arc::new(Mutex::new(Vec::new()));
+        let captured = reports.clone();
+        (reports, move |event: &str, details: &Value| {
+            captured
+                .lock()
+                .expect("reports lock")
+                .push((event.to_string(), details.clone()));
+        })
+    }
+
+    fn sink_socket(path: &std::path::Path) -> UnixDatagram {
+        let socket = UnixDatagram::unbound().expect("sink socket");
+        socket.connect(path).expect("sink connects");
+        socket.set_nonblocking(true).expect("sink nonblocking");
+        socket
+    }
+
+    /// Send failures are counted per attempt and reported exactly
+    /// once, on any kernel: an unconnected socket fails every send
+    /// by construction, a socket filled until its own sends refuse
+    /// with WouldBlock fails a same-size record against the same
+    /// exhausted sender accounting, and a drained receiver sends
+    /// cleanly with no report. Actual send errors are asserted at
+    /// each step rather than assumed from queue state.
+    #[test]
+    fn first_send_failure_reports_unhealthy_once() {
+        let temporary = tempfile::tempdir().expect("tempdir");
+        let record = "{\"event\":\"relay.startup.member_held\"}\n";
+        // Guaranteed send error: an unconnected socket has no peer.
+        let unconnected = UnixDatagram::unbound().expect("unconnected socket");
+        unconnected
+            .set_nonblocking(true)
+            .expect("unconnected nonblocking");
+        assert!(
+            unconnected.send(record.as_bytes()).is_err(),
+            "unconnected send must fail by construction",
+        );
+        let sends = AtomicU64::new(0);
+        let failures = AtomicU64::new(0);
+        let (reports, report) = collector();
+        forward_journal_datagram(
+            &unconnected,
+            record,
+            &sends,
+            &failures,
+            &report,
+        );
+        forward_journal_datagram(
+            &unconnected,
+            record,
+            &sends,
+            &failures,
+            &report,
+        );
+        assert_eq!(sends.load(Ordering::Relaxed), 0, "no send succeeds");
+        assert_eq!(
+            failures.load(Ordering::Relaxed),
+            2,
+            "both failures counted",
+        );
+        let reports = reports.lock().expect("reports lock");
+        assert_eq!(reports.len(), 1, "reported exactly once: {reports:?}");
+        assert_eq!(reports[0].0, "relay.journal_sink.unhealthy");
+        assert_eq!(reports[0].1["send_failures"], 1);
+        assert!(
+            reports[0].1["reason"].as_str().is_some_and(
+                |reason| reason.starts_with("journal send failed:")
+            ),
+            "report carries the send failure cause: {:?}",
+            reports[0].1["reason"],
+        );
+        drop(reports);
+        // Pressure control: fill from the sink socket itself until
+        // its own sends refuse, then a record at least the filler
+        // size cannot fit the same exhausted accounting.
+        let journal_path = temporary.path().join("journal.sock");
+        let _receiver =
+            UnixDatagram::bind(&journal_path).expect("bind receiver");
+        let socket = sink_socket(&journal_path);
+        let filler = vec![b'x'; 1400];
+        let mut filled = 0usize;
+        loop {
+            match socket.send(&filler) {
+                Ok(_) => filled += 1,
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    break;
+                },
+                Err(error) => panic!("fill send failed unexpectedly: {error}"),
+            }
+            assert!(filled <= 20_000, "receiver queue must saturate");
+        }
+        assert!(filled > 0, "fill queued at least one datagram");
+        let padded = format!(
+            "{{\"event\":\"relay.startup.member_held\",\"pad\":\"{}\"}}\n",
+            "y".repeat(1400),
+        );
+        let probe = socket.send(
+            format!(
+                "PRIORITY=3\nSYSLOG_IDENTIFIER=agentmux\nMESSAGE={}",
+                padded.trim_end(),
+            )
+            .as_bytes(),
+        );
+        assert!(
+            matches!(
+                probe,
+                Err(ref error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    )
+            ),
+            "same-size record must fail against the exhausted sender: {probe:?}",
+        );
+        let sends = AtomicU64::new(0);
+        let failures = AtomicU64::new(0);
+        let (reports, report) = collector();
+        forward_journal_datagram(&socket, &padded, &sends, &failures, &report);
+        assert_eq!(sends.load(Ordering::Relaxed), 0, "no send succeeds");
+        assert_eq!(
+            failures.load(Ordering::Relaxed),
+            1,
+            "pressure failure counted",
+        );
+        assert_eq!(
+            reports.lock().expect("reports lock").len(),
+            1,
+            "pressure failure reported once",
+        );
+        // Success control: a drained receiver sends cleanly.
+        let drained_path = temporary.path().join("drained.sock");
+        let _drained_receiver =
+            UnixDatagram::bind(&drained_path).expect("bind drained receiver");
+        let drained_socket = sink_socket(&drained_path);
+        let sends = AtomicU64::new(0);
+        let failures = AtomicU64::new(0);
+        let (control_reports, control_report) = collector();
+        forward_journal_datagram(
+            &drained_socket,
+            record,
+            &sends,
+            &failures,
+            &control_report,
+        );
+        assert_eq!(sends.load(Ordering::Relaxed), 1, "control send succeeds");
+        assert_eq!(failures.load(Ordering::Relaxed), 0, "no failure counted");
+        assert!(
+            control_reports.lock().expect("reports lock").is_empty(),
+            "success reports nothing",
+        );
     }
 }
