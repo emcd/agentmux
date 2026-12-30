@@ -14,15 +14,6 @@ fn config_for(executable: &str, args: Vec<String>) -> AdapterSupervisorConfig {
 
 /// Removes scratch paths on drop so a failed assertion never
 /// leaks temp files or strands a later run on stale results.
-struct ScrubPaths(Vec<std::path::PathBuf>);
-impl Drop for ScrubPaths {
-    fn drop(&mut self) {
-        for path in &self.0 {
-            let _ = std::fs::remove_file(path);
-        }
-    }
-}
-
 /// Marks a borrowed test fd close-on-exec: a concurrently
 /// spawned test child must never inherit a phantom write end
 /// that would wedge a later EOF observation.
@@ -445,13 +436,37 @@ fn closed_known_fds_do_not_hide_in_group_descendant() {
     // conjuncts — yet cessation stays refused on the group
     // check alone, and group termination certifies. Pipe EOFs
     // are liveness signals; group membership is the boundary.
+    let dir = tempfile::TempDir::new().expect("tempdir");
     let sleeper = {
-        let path = std::env::temp_dir()
-            .join(format!("supervisor-nofds-{}.sh", std::process::id()));
-        let _ = std::fs::remove_file(&path);
+        let path = dir.path().join("leader.sh");
+        // The grandchild closes every descriptor it inherited
+        // above stdio (the containment number is OS-selected, so
+        // no fixed fd can be named), then publishes a pid
+        // receipt, then sleeps. The leader stays alive until the
+        // receipt lands (bounded), so a helper that fails before
+        // setup cannot masquerade as a closed-fd descendant.
+        let status = std::process::Command::new("python3")
+            .arg("-c")
+            .arg("")
+            .status()
+            .expect("escape helper python3 must launch");
+        assert!(status.success(), "escape helper python3 must run");
+        std::fs::write(
+            dir.path().join("closer.py"),
+            "import os, sys, time\n\
+             try:\n\
+             \x20   os.close(1)\n\
+             except OSError:\n\
+             \x20   pass\n\
+             os.closerange(3, 4096)\n\
+             with open(sys.argv[1], 'w') as f:\n\
+             \x20   f.write(str(os.getpid()))\n\
+             time.sleep(30)\n",
+        )
+        .expect("closer helper writes");
         std::fs::write(
             &path,
-            "#!/bin/sh\n(sleep 30 17>&- >&- 2>/dev/null &)\nexit 0\n",
+            "#!/bin/sh\n(python3 \"$(dirname \"$0\")/closer.py\" \"$(dirname \"$0\")/closer.ready\" >&- 2>\"$(dirname \"$0\")/closer.stderr\" &)\ni=0\nwhile [ ! -f \"$(dirname \"$0\")/closer.ready\" ] && [ \"$i\" -lt 100 ]; do sleep 0.05; i=$((i + 1)); done\nexit 0\n",
         )
         .expect("script writes");
         #[cfg(unix)]
@@ -466,7 +481,6 @@ fn closed_known_fds_do_not_hide_in_group_descendant() {
         }
         path
     };
-    let _scrub = ScrubPaths(vec![sleeper.clone()]);
     let config = config_for(&sleeper.to_string_lossy(), vec![]);
     let mut process = match SupervisedProcess::spawn(&config) {
         LaunchOutcome::Launched(child) => child,
@@ -502,6 +516,49 @@ fn closed_known_fds_do_not_hide_in_group_descendant() {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     assert!(exited, "script child exits at once");
+    // The closer publishes its receipt only after closing its
+    // descriptors: require the receipt (helper stderr surfaced
+    // on absence), a live helper, and both EOF flags, so this
+    // discrimination cannot pass on a leader zombie alone.
+    let ready_path = dir.path().join("closer.ready");
+    let mut helper_pid = None;
+    for _ in 0..200 {
+        if let Ok(parsed) = std::fs::read_to_string(&ready_path)
+            .unwrap_or_default()
+            .trim()
+            .parse::<u32>()
+        {
+            helper_pid = Some(parsed);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let helper_pid = helper_pid.unwrap_or_else(|| {
+        let detail = std::fs::read_to_string(dir.path().join("closer.stderr"))
+            .unwrap_or_default();
+        panic!(
+            "closer receipt never landed; helper stderr: {}",
+            detail.trim()
+        )
+    });
+    assert!(holder_alive(helper_pid), "closer helper is alive");
+    let mut both_eof = false;
+    for _ in 0..200 {
+        let stdout_eof = inner
+            .reader
+            .as_mut()
+            .is_some_and(|reader| reader.is_eof() == Some(true));
+        let containment_eof = inner
+            .containment
+            .as_mut()
+            .is_some_and(|reader| reader.is_eof() == Some(true));
+        if stdout_eof && containment_eof {
+            both_eof = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(both_eof, "both EOFs hold while the closer helper lives");
     // Both EOFs hold (known fds closed) yet the live group
     // member blocks cessation.
     assert!(

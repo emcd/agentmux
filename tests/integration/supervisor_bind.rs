@@ -397,10 +397,33 @@ fn term_ignoring_fdless_descendant_resolves_on_kill() {
     // the containment fd): exit plus both EOFs hold while a live
     // group member remains — the exact case a single-probe
     // teardown would abandon.
+    // The grandchild ignores SIGTERM and closes every inherited
+    // descriptor above stdio (containment placement is
+    // OS-selected; no fixed fd can be named) before sleeping.
+    let status = std::process::Command::new("python3")
+        .arg("-c")
+        .arg("")
+        .status()
+        .expect("escape helper python3 must launch");
+    assert!(status.success(), "escape helper python3 must run");
+    script_file(
+        &dir,
+        "closer.py",
+        "import os, signal, sys, time\n\
+         signal.signal(signal.SIGTERM, signal.SIG_IGN)\n\
+         try:\n\
+         \x20   os.close(1)\n\
+         except OSError:\n\
+         \x20   pass\n\
+         os.closerange(3, 4096)\n\
+         with open(sys.argv[1], 'w') as f:\n\
+         \x20   f.write(str(os.getpid()))\n\
+         time.sleep(30)\n",
+    );
     let holder = script_file(
         &dir,
         "holder.sh",
-        "#!/bin/sh\n(sh -c 'trap \"\" TERM; exec /bin/sleep 30' 17>&- >&- 2>/dev/null &)\nexit 0\n",
+        "#!/bin/sh\n(python3 \"$(dirname \"$0\")/closer.py\" \"$(dirname \"$0\")/closer.ready\" >&- 2>\"$(dirname \"$0\")/closer.stderr\" &)\ni=0\nwhile [ ! -f \"$(dirname \"$0\")/closer.ready\" ] && [ \"$i\" -lt 100 ]; do sleep 0.05; i=$((i + 1)); done\nexit 0\n",
     );
     let mut config = config_for(&holder.to_string_lossy(), "alpha", vec![]);
     config.handshake_timeout_ms = 15000;
@@ -409,7 +432,22 @@ fn term_ignoring_fdless_descendant_resolves_on_kill() {
     // fails, but teardown must escalate past the TERM-ignoring
     // holder and then observe full cessation — not wedged, not
     // falsely certified early.
-    match supervisor.launch_and_bind() {
+    let outcome = supervisor.launch_and_bind();
+    // Require the closer receipt: it is published only after
+    // SIGTERM setup and fd closure, so a helper that failed
+    // before setup cannot masquerade as a TERM-ignoring fdless
+    // descendant behind a Lost outcome.
+    let receipt = std::fs::read_to_string(dir.path().join("closer.ready"))
+        .unwrap_or_default();
+    if receipt.trim().parse::<u32>().is_err() {
+        let detail = std::fs::read_to_string(dir.path().join("closer.stderr"))
+            .unwrap_or_default();
+        panic!(
+            "closer receipt never landed; helper stderr: {}",
+            detail.trim()
+        );
+    }
+    match outcome {
         Err(BindRefusal::Lost(_)) | Err(BindRefusal::HelloTimeout) => {},
         other => panic!("exiting child must not bind, got {other:?}"),
     }
@@ -675,6 +713,24 @@ fn uncertain_cleanup_returns_recovery_handle() {
     let (_fix_dir, speak_fix) = noop_fixture();
     let mode_file = dir.path().join("mode");
     std::fs::write(&mode_file, "daemon").expect("mode writes");
+    let status = std::process::Command::new("python3")
+        .arg("-c")
+        .arg("")
+        .status()
+        .expect("escape helper python3 must launch");
+    assert!(status.success(), "escape helper python3 must run");
+    let escape_py = script_file(
+        &dir,
+        "escape.py",
+        "import os, sys, time\n\
+         os.setsid()\n\
+         if os.getsid(0) != os.getpid():\n\
+         \x20   sys.stderr.write('escape helper did not establish a new session\\n')\n\
+         \x20   sys.exit(3)\n\
+         with open(sys.argv[1], 'w') as f:\n\
+         \x20   f.write(str(os.getpid()))\n\
+         time.sleep(3)\n",
+    );
     let script = script_file(
         &dir,
         "daemon.sh",
@@ -683,7 +739,9 @@ mode=$(cat "$MODE_FILE")
 if [ "$mode" = "speak" ]; then
   exec "$ADAPTER_BIN" "$@" --script "$SPEAK_FIX"
 else
-  (setsid /bin/sleep 3 >&- 2>/dev/null &)
+  (python3 "$ESCAPE_PY" "$ESCAPE_READY" >&- 2>"$ESCAPE_ERR" &)
+  i=0
+  while [ ! -f "$ESCAPE_READY" ] && [ "$i" -lt 100 ]; do sleep 0.05; i=$((i + 1)); done
   exit 0
 fi
 "#,
@@ -701,6 +759,24 @@ fi
         (
             "SPEAK_FIX".to_string(),
             speak_fix.to_string_lossy().into_owned(),
+        ),
+        (
+            "ESCAPE_PY".to_string(),
+            escape_py.to_string_lossy().into_owned(),
+        ),
+        (
+            "ESCAPE_ERR".to_string(),
+            dir.path()
+                .join("escape.stderr")
+                .to_string_lossy()
+                .into_owned(),
+        ),
+        (
+            "ESCAPE_READY".to_string(),
+            dir.path()
+                .join("escape.ready")
+                .to_string_lossy()
+                .into_owned(),
         ),
     ];
     config.handshake_timeout_ms = 1000;

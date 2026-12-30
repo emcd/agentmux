@@ -577,6 +577,35 @@ fn child_open_validates_identity_without_forking() {
     assert!(!dir.exists(), "teardown leaves no rendezvous behind");
 }
 
+/// Portable escape daemon: establishes its own session
+/// (validated before the pid receipt), closes protocol stdout
+/// (via the invoking redirect), retains stderr in a sibling
+/// file, and sleeps. External `setsid` binaries are not
+/// portable across unix hosts.
+#[cfg(unix)]
+fn write_daemon_helper(dir: &std::path::Path) -> std::path::PathBuf {
+    let status = std::process::Command::new("python3")
+        .arg("-c")
+        .arg("")
+        .status()
+        .expect("escape helper python3 must launch");
+    assert!(status.success(), "escape helper python3 must run");
+    let path = dir.join("daemon.py");
+    std::fs::write(
+        &path,
+        "import os, sys, time\n\
+         os.setsid()\n\
+         if os.getsid(0) != os.getpid():\n\
+         \x20   sys.stderr.write('escape helper did not establish a new session\\n')\n\
+         \x20   sys.exit(3)\n\
+         with open(sys.argv[1], 'w') as f:\n\
+         \x20   f.write(str(os.getpid()))\n\
+         time.sleep(30)\n",
+    )
+    .expect("daemon helper writes");
+    path
+}
+
 /// Writes the daemon-tree fixture: a leader script that stays
 /// alive waiting on an intermediate shell, which backgrounds a
 /// setsid'd daemon (`sleep`) that closes stdout/stderr. Receipt
@@ -588,10 +617,11 @@ fn daemon_tree(
     dir: &std::path::Path,
     leader_waits: bool,
 ) -> std::path::PathBuf {
+    write_daemon_helper(dir);
     let intermediate = dir.join("intermediate.sh");
     std::fs::write(
         &intermediate,
-        "#!/bin/sh\nsetsid sh -c 'echo $$ > \"$PAYLOAD_DIR/daemon.pid\"; exec sleep 30' >&- 2>/dev/null &\nwait\n",
+        "#!/bin/sh\npython3 \"$PAYLOAD_DIR/daemon.py\" \"$PAYLOAD_DIR/daemon.pid\" >&- 2>\"$PAYLOAD_DIR/daemon.stderr\" &\nwait\n",
     )
     .expect("intermediate script writes");
     let leader = dir.join("leader.sh");
@@ -629,7 +659,13 @@ fn wait_pid_file(path: &std::path::Path) -> u32 {
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    panic!("pid receipt {} never landed", path.display());
+    let stderr_path = path.with_extension("stderr");
+    let detail = std::fs::read_to_string(&stderr_path).unwrap_or_default();
+    panic!(
+        "pid receipt {} never landed; helper stderr: {}",
+        path.display(),
+        detail.trim(),
+    );
 }
 
 /// Whether a pid currently exists (null signal; ESRCH is the
