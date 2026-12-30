@@ -61,6 +61,8 @@
         "mcp-revolver",
         "--build-with",
         "cargo build --bin agentmux",
+        "--allow-arguments",
+        "--allow-envvar-assignment",
         "--",
         "./target/debug/agentmux",
         "host",
