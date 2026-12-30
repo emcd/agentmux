@@ -15,12 +15,14 @@ use super::config::AdapterSupervisorConfig;
 use super::failures::{TransportFailure, classify_spawn_error};
 
 pub(crate) mod payload;
-/// Fixed fd number for the containment pipe write end inside the
-/// child. Chosen above stdio and well below anything a normal
-/// adapter uses: descendants inherit it unknowingly, so only a
-/// descendant that deliberately closes unknown fds escapes it —
-/// closing stdout/stderr (like the holder scripts do) is not
-/// enough.
+/// Conventional fd number for the containment pipe write end
+/// inside the child. Chosen above stdio and well below anything
+/// a normal adapter uses: descendants inherit it unknowingly, so
+/// only a descendant that deliberately closes unknown fds
+/// escapes it — closing stdout/stderr (like the holder scripts
+/// do) is not enough. The number is targeted only when known
+/// free at spawn; on collision the verified writer stays at its
+/// opened descriptor (see the containment registration).
 #[cfg(unix)]
 const CONTAINMENT_FD: libc::c_int = 17;
 
@@ -362,7 +364,8 @@ pub struct SupervisedProcess {
     signal_probe: Option<std::sync::Mutex<Vec<(u32, libc::c_int)>>>,
     /// Read end of the containment pipe. The child (and every
     /// descendant that does not deliberately close unknown fds)
-    /// holds the write end at [`CONTAINMENT_FD`], so EOF here
+    /// holds the write end at [`CONTAINMENT_FD`] when free at
+    /// spawn, else at the descriptor it opened, so EOF here
     /// means no live FD holder anywhere in the effect set.
     /// `None` where the enforcement backend is unavailable: the
     /// supervisor refuses to spawn there instead of observing
@@ -780,19 +783,39 @@ impl ContainmentPipe {
             command.pre_exec(move || {
                 let fd = child_open_containment(&path_cstr, &identity)
                     .map_err(io::Error::from_raw_os_error)?;
-                if libc::dup2(fd, CONTAINMENT_FD) < 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                if fd != CONTAINMENT_FD {
+                // Target the conventional descriptor only when it
+                // is known free. The spawn machinery's
+                // error-reporting socket may hold it in the child
+                // (lowest-free fd allocation), and overwriting any
+                // occupied descriptor would swallow exec-failure
+                // reporting, surfacing as a spurious successful
+                // spawn of a child that exits at once. On
+                // collision the verified writer simply stays where
+                // it opened; EOF observation is identical at any
+                // inheritable fd number.
+                let probe = libc::fcntl(CONTAINMENT_FD, libc::F_GETFD);
+                let vacant = probe < 0
+                    && io::Error::last_os_error().raw_os_error()
+                        == Some(libc::EBADF);
+                let placed = if fd == CONTAINMENT_FD {
+                    fd
+                } else if vacant && libc::dup2(fd, CONTAINMENT_FD) >= 0 {
                     // Best-effort: the dup already holds the write
                     // end, so a failed close changes nothing
                     // observable.
                     let _ = libc::close(fd);
-                }
-                let flags = libc::fcntl(CONTAINMENT_FD, libc::F_GETFD);
+                    CONTAINMENT_FD
+                } else {
+                    // Occupied, probe ambiguous, or placement
+                    // unavailable (e.g. descriptor limit at or
+                    // below the target): retain the verified
+                    // writer where it opened.
+                    fd
+                };
+                let flags = libc::fcntl(placed, libc::F_GETFD);
                 if flags < 0
                     || libc::fcntl(
-                        CONTAINMENT_FD,
+                        placed,
                         libc::F_SETFD,
                         flags & !libc::FD_CLOEXEC,
                     ) < 0
