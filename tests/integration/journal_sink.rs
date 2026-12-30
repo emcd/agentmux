@@ -187,12 +187,15 @@ async fn absent_journal_sink_inscribes_unhealthy_and_keeps_serving() {
     }
 }
 
-/// Nonblocking pin (Tier-1 finding 1): a filled, never-draining
-/// journal receiver must not gate startup. The receiver queue is
-/// filled to WouldBlock before the relay spawns; host startup
-/// (process-only registration emits startup-family records) must
-/// still reach ready and answer list, with the dropped mirror
-/// reported once as unhealthy in the durable log.
+/// Nonblocking pin: a filled, never-draining journal receiver
+/// must not gate startup. The receiver queue is filled to
+/// WouldBlock before the relay spawns; host startup (process-only
+/// registration emits startup-family records) must still reach
+/// ready and answer list. Whether the relay's own sends then fail
+/// depends on kernel queue accounting, so the once-reported
+/// unhealthy state for dropped mirrors is pinned deterministically
+/// by the in-crate journal health test instead; this pin covers
+/// only that saturation never gates startup or service.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn filled_journal_receiver_never_gates_startup() {
@@ -212,7 +215,7 @@ async fn filled_journal_receiver_never_gates_startup() {
         true,
     );
     let journal_path = temporary.path().join("journal.sock");
-    let receiver =
+    let _receiver =
         UnixDatagram::bind(&journal_path).expect("bind journal socket");
     // Fill the receiver queue until the kernel refuses more:
     // after this, any synchronous relay send would block forever
@@ -276,21 +279,4 @@ async fn filled_journal_receiver_never_gates_startup() {
         matches!(response, RelayResponse::List { .. }),
         "list answers with a saturated journal sink: {response:?}"
     );
-
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let log = fs::read_to_string(inscriptions_root.join("relay.log"))
-            .unwrap_or_default();
-        if log.contains("\"event\":\"relay.journal_sink.unhealthy\"") {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "dropped mirror datagrams were never reported unhealthy; \
-             tail: {}",
-            log.lines().rev().take(6).collect::<Vec<_>>().join(" | ")
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    drop(receiver);
 }
