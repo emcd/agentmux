@@ -127,8 +127,26 @@ fn eof_with_saturated_reader_handoff_still_exits_promptly() {
         "tests/fixtures/adapter/panes/seed-raw-sleep.sh",
     )
     .expect("raw sleep seed exists");
-    let mut double =
-        Double::spawn_with_initial(seed.to_str().expect("seed is unicode"));
+    let pidfile = std::env::temp_dir().join(format!(
+        "pty-raw-sleep-pid-{}-{}.pid",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    let pidfile_text = pidfile.to_str().expect("pidfile is unicode");
+    let mut double = Double::spawn_with_initial_and_env(
+        seed.to_str().expect("seed is unicode"),
+        &[("AGENTMUX_SEED_PIDFILE", pidfile_text)],
+    );
+    // Raw mode must be established before the first submit:
+    // inside the canonical window the line discipline
+    // echo-drains/discards writes instead of parking them, so
+    // the parked-write premise of this control races child
+    // startup under load. The fixture records its pid only
+    // after stty succeeds; wait for that receipt.
+    let _payload_pid = wait_pid_alive(&pidfile, Duration::from_secs(10));
     let hello = double.next_frame();
     assert_eq!(
         hello.get("method").and_then(Value::as_str),
@@ -220,8 +238,26 @@ fn eof_with_unread_bytes_in_pipe_still_breaks_parked_write() {
         "tests/fixtures/adapter/panes/seed-raw-sleep.sh",
     )
     .expect("raw sleep seed exists");
-    let mut double =
-        Double::spawn_with_initial(seed.to_str().expect("seed is unicode"));
+    let pidfile = std::env::temp_dir().join(format!(
+        "pty-raw-sleep-pid-{}-{}.pid",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    let pidfile_text = pidfile.to_str().expect("pidfile is unicode");
+    let mut double = Double::spawn_with_initial_and_env(
+        seed.to_str().expect("seed is unicode"),
+        &[("AGENTMUX_SEED_PIDFILE", pidfile_text)],
+    );
+    // Raw mode must be established before the first submit:
+    // inside the canonical window the line discipline
+    // echo-drains/discards writes instead of parking them, so
+    // the parked-write premise of this control races child
+    // startup under load. The fixture records its pid only
+    // after stty succeeds; wait for that receipt.
+    let _payload_pid = wait_pid_alive(&pidfile, Duration::from_secs(10));
     let hello = double.next_frame();
     assert_eq!(
         hello.get("method").and_then(Value::as_str),
