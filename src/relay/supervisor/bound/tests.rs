@@ -242,9 +242,36 @@ fn setsid_escaped_descendant_still_blocks_cessation() {
     let release_path = dir.path().join("holder.release");
     let sleeper = {
         let path = script_path.clone();
+        // Portable escape helper (see the sweep fixtures): the
+        // holder establishes its own session, validated before
+        // publishing its pid, closes protocol stdout, keeps every
+        // other inherited fd (containment included), and retains
+        // stderr in a sibling file for receipt diagnostics.
+        let status = std::process::Command::new("python3")
+            .arg("-c")
+            .arg("")
+            .status()
+            .expect("escape helper python3 must launch");
+        assert!(status.success(), "escape helper python3 must run");
+        std::fs::write(
+            dir.path().join("holder.py"),
+            "import os, sys, time\n\
+             os.setsid()\n\
+             if os.getsid(0) != os.getpid():\n\
+             \x20   sys.stderr.write('escape helper did not establish a new session\\n')\n\
+             \x20   sys.exit(3)\n\
+             ready, release = sys.argv[1], sys.argv[2]\n\
+             with open(ready, 'w') as f:\n\
+             \x20   f.write(str(os.getpid()))\n\
+             i = 0\n\
+             while not os.path.exists(release) and i < 30:\n\
+             \x20   time.sleep(1)\n\
+             \x20   i += 1\n",
+        )
+        .expect("holder helper writes");
         std::fs::write(
             &path,
-            "#!/bin/sh\n(setsid sh -c 'echo $$ > \"${0%.sh}.ready\"; i=0; while [ ! -f \"${0%.sh}.release\" ] && [ \"$i\" -lt 30 ]; do sleep 1; i=$((i + 1)); done; exit 0' \"$0\" >&- 2>/dev/null &)\nexit 0\n",
+            "#!/bin/sh\npython3 \"$(dirname \"$0\")/holder.py\" \"${0%.sh}.ready\" \"${0%.sh}.release\" >&- 2>\"${0%.sh}.stderr\" &\nexit 0\n",
         )
         .expect("script writes");
         #[cfg(unix)]
@@ -310,7 +337,15 @@ fn setsid_escaped_descendant_still_blocks_cessation() {
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
-        pid.expect("holder signalled post-setsid escape")
+        pid.unwrap_or_else(|| {
+            let stderr_path = ready_path.with_extension("stderr");
+            let detail =
+                std::fs::read_to_string(&stderr_path).unwrap_or_default();
+            panic!(
+                "holder signalled post-setsid escape (helper stderr: {})",
+                detail.trim(),
+            )
+        })
     };
     // Exit and stdout EOF hold while the retained zombie keeps
     // the group occupied — yet cessation must stay refused
