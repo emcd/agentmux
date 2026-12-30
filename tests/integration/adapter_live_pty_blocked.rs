@@ -323,6 +323,7 @@ fn second_submit_is_busy_while_first_write_held_then_succeeds_after_release() {
     let dir = std::env::temp_dir()
         .join(format!("pty-gated-cat-{}-{stamp}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
+    let ready = dir.join("raw-ready");
     let marker = dir.join("release");
     let received = dir.join("received");
     let script = dir.join("seed-gated-cat.sh");
@@ -330,9 +331,11 @@ fn second_submit_is_busy_while_first_write_held_then_succeeds_after_release() {
         &script,
         format!(
             "#!/bin/sh\n\
-             stty raw -echo 2>/dev/null || true\n\
+             stty raw -echo || exit 1\n\
+             : > '{}'\n\
              while [ ! -f '{}' ]; do sleep 0.05; done\n\
              exec cat > '{}'\n",
+            ready.display(),
             marker.display(),
             received.display()
         ),
@@ -350,6 +353,22 @@ fn second_submit_is_busy_while_first_write_held_then_succeeds_after_release() {
     let mut double = Double::spawn_with_initial(
         script.to_str().expect("script is unicode"),
     );
+    // Raw mode must be established before the first submit:
+    // bytes written inside the canonical window before stty
+    // runs are echo-drained/discarded by the line discipline,
+    // so the delivered byte count would race the child's
+    // startup under load. The fixture signals ready only
+    // after stty succeeds.
+    {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !ready.exists() {
+            assert!(
+                Instant::now() < deadline,
+                "raw-mode ready receipt never appeared"
+            );
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
     let hello = double.next_frame();
     assert_eq!(
         hello.get("method").and_then(Value::as_str),
@@ -465,6 +484,7 @@ fn fence_hint_during_held_write_resolves_unknown_and_keeps_serving() {
     let dir = std::env::temp_dir()
         .join(format!("pty-fence-held-{}-{stamp}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
+    let ready = dir.join("raw-ready");
     let marker = dir.join("release");
     let received = dir.join("received");
     let script = dir.join("seed-gated-cat.sh");
@@ -472,9 +492,11 @@ fn fence_hint_during_held_write_resolves_unknown_and_keeps_serving() {
         &script,
         format!(
             "#!/bin/sh\n\
-             stty raw -echo 2>/dev/null || true\n\
+             stty raw -echo || exit 1\n\
+             : > '{}'\n\
              while [ ! -f '{}' ]; do sleep 0.05; done\n\
              exec cat > '{}'\n",
+            ready.display(),
             marker.display(),
             received.display()
         ),
@@ -492,6 +514,22 @@ fn fence_hint_during_held_write_resolves_unknown_and_keeps_serving() {
     let mut double = Double::spawn_with_initial(
         script.to_str().expect("script is unicode"),
     );
+    // Raw mode must be established before the first submit:
+    // bytes written inside the canonical window before stty
+    // runs are echo-drained/discarded by the line discipline,
+    // so the delivered byte count would race the child's
+    // startup under load. The fixture signals ready only
+    // after stty succeeds.
+    {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !ready.exists() {
+            assert!(
+                Instant::now() < deadline,
+                "raw-mode ready receipt never appeared"
+            );
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
     let hello = double.next_frame();
     assert_eq!(
         hello.get("method").and_then(Value::as_str),
