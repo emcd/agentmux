@@ -21,6 +21,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::harness::SupervisorDouble;
+use super::look_poll::{LookUntil, WireAlloc, run_look_until};
 
 /// A wire-id capture referenced by later sent frames as `$name`.
 const PLACEHOLDER_PREFIX: &str = "$";
@@ -80,6 +81,9 @@ pub(crate) enum Step {
     },
     ExpectQuiet {
         expect_quiet_ms: u64,
+    },
+    ExpectLookUntil {
+        expect_look_until: LookUntil,
     },
     ExpectEof {
         expect_eof: bool,
@@ -294,13 +298,39 @@ pub(crate) fn run_transcript(
         },
     }
     let mut captures: HashMap<String, String> = HashMap::new();
+    // Inbound wire ids must stay monotonic for the adapter's
+    // pending table. Polling looks allocate from `wire_alloc`;
+    // only a transcript-fixed numeric REQUEST id that polling
+    // has overtaken is rewritten (recorded for expectations),
+    // while replies, errors, and captured placeholder ids are
+    // sent verbatim and never counted.
+    let mut wire_alloc = WireAlloc::new();
+    let mut id_rewrites: HashMap<String, String> = HashMap::new();
     for (index, step) in transcript.frames.iter().enumerate() {
         let context = format!("step {index}");
         match step {
             Step::Send { send, expand_b64 } => {
+                let template_request_numeric = if send.get("method").is_some()
+                {
+                    send.get("id")
+                        .and_then(Value::as_str)
+                        .and_then(|id| id.parse::<u64>().ok())
+                } else {
+                    None
+                };
                 let mut frame = send.clone();
                 substitute_captures(&mut frame, &captures)
                     .map_err(|detail| format!("{context}: {detail}"))?;
+                if let Some(numeric) = template_request_numeric {
+                    let assigned = wire_alloc
+                        .template_request(numeric)
+                        .map_err(|detail| format!("{context}: {detail}"))?;
+                    if assigned != numeric {
+                        id_rewrites
+                            .insert(numeric.to_string(), assigned.to_string());
+                        frame["id"] = Value::String(assigned.to_string());
+                    }
+                }
                 if let Some(expand) = expand_b64 {
                     expand_filler(&mut frame, expand)
                         .map_err(|detail| format!("{context}: {detail}"))?;
@@ -323,6 +353,18 @@ pub(crate) fn run_transcript(
                             "{context}: frame carries both result and error"
                         ));
                     }
+                    let mut rewritten;
+                    let expect = if let Some(assigned) = expect
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .and_then(|id| id_rewrites.get(id))
+                    {
+                        rewritten = expect.clone();
+                        rewritten["id"] = Value::String(assigned.clone());
+                        &rewritten
+                    } else {
+                        expect
+                    };
                     subset_match(expect, &frame).map_err(|detail| {
                         format!("{context} mismatch: {detail}")
                     })?;
@@ -367,6 +409,14 @@ pub(crate) fn run_transcript(
                 double
                     .expect_quiet(Duration::from_millis(*expect_quiet_ms))
                     .map_err(|detail| format!("{context}: {detail}"))?;
+            },
+            Step::ExpectLookUntil { expect_look_until } => {
+                run_look_until(
+                    &mut double,
+                    expect_look_until,
+                    &mut wire_alloc,
+                )
+                .map_err(|detail| format!("{context}: {detail}"))?;
             },
             Step::ExpectEof { expect_eof } => {
                 if *expect_eof && !double.expect_eof(STEP_DEADLINE) {
@@ -582,6 +632,35 @@ mod tests {
                             assert!(
                                 *expect_quiet_ms > 0,
                                 "{name}: quiet wait must be positive",
+                            );
+                        },
+                        Step::ExpectLookUntil { expect_look_until } => {
+                            assert!(
+                                expect_look_until.timeout_ms > 0
+                                    && expect_look_until.poll_ms > 0,
+                                "{name}: look-until bounds must be positive",
+                            );
+                            assert_eq!(
+                                expect_look_until
+                                    .send
+                                    .get("method")
+                                    .and_then(Value::as_str),
+                                Some("relay.look"),
+                                "{name}: look-until send must be a look",
+                            );
+                            assert!(
+                                expect_look_until.send["params"]
+                                    ["prime_timeout_ms"]
+                                    .is_number(),
+                                "{name}: look-until without \
+                                 prime_timeout_ms is not a poll",
+                            );
+                            assert!(
+                                expect_look_until
+                                    .expect
+                                    .get("result")
+                                    .is_some(),
+                                "{name}: look-until expect needs a result",
                             );
                         },
                         Step::ExpectEof { expect_eof } => {

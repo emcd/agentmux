@@ -24,6 +24,22 @@ the Tier-2 payload-richness wording where it applies, else null.
   by equality. `capture_id_as` / `capture_correlation_as` record the
   frame's wire id / params correlation for `$name` substitution.
 - `{"expect_quiet_ms": N}` — no frame within N ms (a closed pipe fails).
+- `{"expect_look_until": {"timeout_ms": N, "poll_ms": M, "send":
+  {...}, "expect": {...}, "valid_intermediate_b64": [[...], ...],
+  "allow_priming": true}}` — bounded look polling: resend the
+  look with a fresh monotonic wire id and per-attempt
+  correlation (stable look handle) until the reply subset-matches
+  `expect`. `valid_intermediate_b64` lists entry `text_b64`
+  snapshots that keep polling; each intermediate is validated
+  against a dynamic template (the full expected frame with
+  entries shortened to that prefix and both counts set to its
+  length). Protocol errors, wrong text or order, duplicates,
+  and unexpected frames fail at once; deadline expiry fails
+  reporting the last actual result. `allow_priming` (default
+  false) additionally accepts exact engine priming replies
+  (stale, synthetic, reason `priming`, no entries, zero counts)
+  as keep-polling intermediates for lag-aware backends; the
+  final match must still be fresh and live.
 - `{"expect_eof": true}` — the pipe must close (binding termination).
 - `{"close_input": true}` — deliver stdin EOF, keep reading.
 

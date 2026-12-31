@@ -2,13 +2,13 @@
   "requirement": "Relay reads adapter output through a poll look RPC",
   "capability": "adapter-look-poll",
   "limit": null,
-  "description": "Live tmux look: a submitted unit lands in the pane and the next poll returns a fresh live snapshot whose entries are the seed markers plus the delivered line.",
+  "description": "Live tmux look: the echoing pane fixture (echo disabled before its markers print) consumes the submitted unit; bounded look polls observe the seed markers first, then a fresh snapshot with the delivered line.",
   "spawn": {
     "args": [
       "--target",
       "seat-1",
       "--initial-command",
-      "tests/fixtures/adapter/panes/seed-tmux.sh",
+      "tests/fixtures/adapter/panes/seed-tmux-echo.sh",
       "--directory",
       "."
     ],
@@ -42,6 +42,61 @@
     "hello_result_raw": null
   },
   "frames": [
+    {
+      "expect_look_until": {
+        "timeout_ms": 10000,
+        "poll_ms": 100,
+        "send": {
+          "jsonrpc": "2.0",
+          "id": "1",
+          "method": "relay.look",
+          "params": {
+            "protocol_major": 2,
+            "protocol_minor": 0,
+            "runtime_instance": "test-instance-1",
+            "target_session": "seat-1",
+            "adapter_generation": 7,
+            "correlation_id": "l-1",
+            "look_handle_id": "h-1",
+            "prime_timeout_ms": 0
+          }
+        },
+        "expect": {
+          "jsonrpc": "2.0",
+          "id": "1",
+          "result": {
+            "correlation_id": "l-1",
+            "adapter_generation": 7,
+            "entries": [
+              {
+                "kind": "text",
+                "seq": 1,
+                "text_b64": "U0VFRC1UTVVYLTE=",
+                "truncated": false
+              },
+              {
+                "kind": "text",
+                "seq": 2,
+                "text_b64": "U0VFRC1UTVVYLTI=",
+                "truncated": false
+              }
+            ],
+            "entries_total": 2,
+            "returned_entries_count": 2,
+            "freshness": "fresh",
+            "snapshot_source": "live",
+            "stale": false,
+            "discontinuity": false
+          }
+        },
+        "valid_intermediate_b64": [
+          [],
+          [
+            "U0VFRC1UTVVYLTE="
+          ]
+        ]
+      }
+    },
     {
       "send": {
         "jsonrpc": "2.0",
@@ -94,59 +149,64 @@
       }
     },
     {
-      "expect_quiet_ms": 500
-    },
-    {
-      "send": {
-        "jsonrpc": "2.0",
-        "id": "12",
-        "method": "relay.look",
-        "params": {
-          "protocol_major": 2,
-          "protocol_minor": 0,
-          "runtime_instance": "test-instance-1",
-          "target_session": "seat-1",
-          "adapter_generation": 7,
-          "correlation_id": "l-1",
-          "look_handle_id": "h-1",
-          "prime_timeout_ms": 1000
-        }
-      }
-    },
-    {
-      "expect": {
-        "jsonrpc": "2.0",
-        "id": "12",
-        "result": {
-          "correlation_id": "l-1",
-          "adapter_generation": 7,
-          "entries": [
-            {
-              "kind": "text",
-              "seq": 1,
-              "text_b64": "U0VFRC1UTVVYLTE=",
-              "truncated": false
-            },
-            {
-              "kind": "text",
-              "seq": 2,
-              "text_b64": "U0VFRC1UTVVYLTI=",
-              "truncated": false
-            },
-            {
-              "kind": "text",
-              "seq": 3,
-              "text_b64": "aGVsbG8gcGFuZQ==",
-              "truncated": false
-            }
-          ],
-          "entries_total": 3,
-          "returned_entries_count": 3,
-          "freshness": "fresh",
-          "snapshot_source": "live",
-          "stale": false,
-          "discontinuity": false
-        }
+      "expect_look_until": {
+        "timeout_ms": 10000,
+        "poll_ms": 100,
+        "send": {
+          "jsonrpc": "2.0",
+          "id": "12",
+          "method": "relay.look",
+          "params": {
+            "protocol_major": 2,
+            "protocol_minor": 0,
+            "runtime_instance": "test-instance-1",
+            "target_session": "seat-1",
+            "adapter_generation": 7,
+            "correlation_id": "l-1",
+            "look_handle_id": "h-1",
+            "prime_timeout_ms": 0
+          }
+        },
+        "expect": {
+          "jsonrpc": "2.0",
+          "id": "12",
+          "result": {
+            "correlation_id": "l-1",
+            "adapter_generation": 7,
+            "entries": [
+              {
+                "kind": "text",
+                "seq": 1,
+                "text_b64": "U0VFRC1UTVVYLTE=",
+                "truncated": false
+              },
+              {
+                "kind": "text",
+                "seq": 2,
+                "text_b64": "U0VFRC1UTVVYLTI=",
+                "truncated": false
+              },
+              {
+                "kind": "text",
+                "seq": 3,
+                "text_b64": "aGVsbG8gcGFuZQ==",
+                "truncated": false
+              }
+            ],
+            "entries_total": 3,
+            "returned_entries_count": 3,
+            "freshness": "fresh",
+            "snapshot_source": "live",
+            "stale": false,
+            "discontinuity": false
+          }
+        },
+        "valid_intermediate_b64": [
+          [
+            "U0VFRC1UTVVYLTE=",
+            "U0VFRC1UTVVYLTI="
+          ]
+        ]
       }
     },
     {

@@ -67,6 +67,26 @@ fn daemon_tree(dir: &std::path::Path) -> std::path::PathBuf {
     leader
 }
 
+/// Diagnostic stage for one pid under a fresh whole-host
+/// snapshot, for failure messages only (never the success
+/// path): enumeration unavailable, identity absent, live, or
+/// zombie stay distinguishable instead of folding into one
+/// boolean.
+#[cfg(unix)]
+fn intermediate_snapshot_stage(pid: u32) -> String {
+    use crate::relay::supervisor::process::payload;
+    match payload::process_snapshot() {
+        None => "snapshot unavailable".to_string(),
+        Some(snapshot) => match snapshot.identity_of(pid) {
+            None => "identity absent".to_string(),
+            Some(id) if snapshot.payload_alive(&id) => {
+                "identity live".to_string()
+            },
+            Some(_) => "identity zombie".to_string(),
+        },
+    }
+}
+
 /// Waits (bounded) for a pid receipt file and parses it.
 #[cfg(unix)]
 fn wait_pid_file(path: &std::path::Path) -> u32 {
@@ -343,11 +363,12 @@ fn sweep_chain_lost_before_capture_downgrades() {
     assert!(!holder_alive(daemon_pid), "daemon cleaned up");
 }
 
-/// Writes the post-bind intermediate fixture: the leader waits
-/// on an intermediate shell that (once the parent releases it,
+/// Writes the post-bind intermediate fixture: the leader shell
+/// waits on an intermediate that (once the parent releases it,
 /// after binding tracked it) launches a setsid'd fd-less daemon
-/// and exits, reparenting the daemon to init while the leader
-/// stays alive.
+/// and exits; the leader reaps it, publishes a reaped receipt,
+/// then execs sleep so the root stays alive. The daemon
+/// reparents to init when the intermediate exits.
 #[cfg(unix)]
 fn daemon_tree_post_bind_helper(dir: &std::path::Path) -> std::path::PathBuf {
     write_daemon_helper(dir);
@@ -360,7 +381,7 @@ fn daemon_tree_post_bind_helper(dir: &std::path::Path) -> std::path::PathBuf {
     let leader = dir.join("leader.sh");
     std::fs::write(
         &leader,
-        "#!/bin/sh\nsh \"$PAYLOAD_DIR/intermediate.sh\" &\nexec sleep 30\n",
+        "#!/bin/sh\nsh \"$PAYLOAD_DIR/intermediate.sh\" &\nwait $!\nif [ $? -ne 0 ]; then exit 4; fi\necho reaped > \"$PAYLOAD_DIR/intermediate.reaped\"\nexec sleep 30\n",
     )
     .expect("leader script writes");
     for path in [&leader, &intermediate] {
@@ -423,27 +444,30 @@ fn sweep_never_certifies_post_bind_intermediate_payload() {
     std::fs::write(dir.path().join("intermediate.release"), "")
         .expect("release intermediate");
     let daemon_pid = wait_pid_file(&dir.path().join("daemon.pid"));
-    // The intermediate exits and lingers as a zombie under the
-    // exec'd leader (which never waits it), so liveness here is
-    // snapshot state (zombie counts as gone), not kill-0.
-    let mut intermediate_gone = false;
+    // Fixture-owned evidence: the leader waited its exact
+    // intermediate, reaped it, and published a receipt before
+    // exec'ing sleep. Polling the receipt needs no whole-host
+    // snapshot, whose unavailability would otherwise fold into
+    // "still alive"; the snapshot stage is recorded in the
+    // failure message so unavailable, absent, live, and zombie
+    // stay distinguishable.
+    let reaped_path = dir.path().join("intermediate.reaped");
+    let mut intermediate_reaped = false;
     for _ in 0..200 {
-        let gone =
-            crate::relay::supervisor::process::payload::process_snapshot()
-                .is_some_and(|snapshot| {
-                    snapshot
-                        .identity_of(intermediate_pid)
-                        .is_none_or(|id| !snapshot.payload_alive(&id))
-                });
-        if gone {
-            intermediate_gone = true;
+        if reaped_path.exists() {
+            intermediate_reaped = true;
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(25));
     }
     assert!(
-        intermediate_gone,
-        "intermediate helper exited after launching the fixture"
+        intermediate_reaped,
+        "intermediate helper exited and was reaped after launching \
+         the fixture (daemon stderr: {}; snapshot stage: {})",
+        std::fs::read_to_string(dir.path().join("daemon.stderr"))
+            .unwrap_or_default()
+            .trim(),
+        intermediate_snapshot_stage(intermediate_pid),
     );
     assert!(
         holder_alive(daemon_pid),
