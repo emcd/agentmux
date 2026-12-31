@@ -2,7 +2,7 @@
   "requirement": "Relay reads adapter output through a poll look RPC",
   "capability": "adapter-look-poll",
   "limit": null,
-  "description": "Live pty look: the echo seed prints its markers and a ready line synchronously, then parks in cat with tty echo disabled, so the first poll returns a fresh live snapshot whose entries are fixture output only \u2014 no shell-prompt rendering race.",
+  "description": "Live pty look: the echo seed prints its markers and a ready line synchronously, then parks in cat with tty echo disabled. The look polls (bounded, protocol-permitted repeated look) until the deterministic three-entry snapshot is visible \u2014 fixture output only, no shell-prompt rendering race and no fixed quiet wait.",
   "spawn": {
     "args": [
       "--target",
@@ -43,59 +43,69 @@
   },
   "frames": [
     {
-      "expect_quiet_ms": 1500
-    },
-    {
-      "send": {
-        "jsonrpc": "2.0",
-        "id": "12",
-        "method": "relay.look",
-        "params": {
-          "protocol_major": 2,
-          "protocol_minor": 0,
-          "runtime_instance": "test-instance-1",
-          "target_session": "seat-1",
-          "adapter_generation": 7,
-          "correlation_id": "l-1",
-          "look_handle_id": "h-1",
-          "prime_timeout_ms": 1000
-        }
-      }
-    },
-    {
-      "expect": {
-        "jsonrpc": "2.0",
-        "id": "12",
-        "result": {
-          "correlation_id": "l-1",
-          "adapter_generation": 7,
-          "entries": [
-            {
-              "kind": "text",
-              "seq": 1,
-              "text_b64": "U0VFRC1QVFktMQ==",
-              "truncated": false
-            },
-            {
-              "kind": "text",
-              "seq": 2,
-              "text_b64": "U0VFRC1QVFktMg==",
-              "truncated": false
-            },
-            {
-              "kind": "text",
-              "seq": 3,
-              "text_b64": "U0VFRC1QVFktUkVBRFk=",
-              "truncated": false
-            }
+      "expect_look_until": {
+        "timeout_ms": 10000,
+        "poll_ms": 100,
+        "send": {
+          "jsonrpc": "2.0",
+          "id": "12",
+          "method": "relay.look",
+          "params": {
+            "protocol_major": 2,
+            "protocol_minor": 0,
+            "runtime_instance": "test-instance-1",
+            "target_session": "seat-1",
+            "adapter_generation": 7,
+            "correlation_id": "l-1",
+            "look_handle_id": "h-1",
+            "prime_timeout_ms": 0
+          }
+        },
+        "expect": {
+          "jsonrpc": "2.0",
+          "id": "12",
+          "result": {
+            "correlation_id": "l-1",
+            "adapter_generation": 7,
+            "entries": [
+              {
+                "kind": "text",
+                "seq": 1,
+                "text_b64": "U0VFRC1QVFktMQ==",
+                "truncated": false
+              },
+              {
+                "kind": "text",
+                "seq": 2,
+                "text_b64": "U0VFRC1QVFktMg==",
+                "truncated": false
+              },
+              {
+                "kind": "text",
+                "seq": 3,
+                "text_b64": "U0VFRC1QVFktUkVBRFk=",
+                "truncated": false
+              }
+            ],
+            "entries_total": 3,
+            "returned_entries_count": 3,
+            "freshness": "fresh",
+            "snapshot_source": "live",
+            "stale": false,
+            "discontinuity": false
+          }
+        },
+        "valid_intermediate_b64": [
+          [],
+          [
+            "U0VFRC1QVFktMQ=="
           ],
-          "entries_total": 3,
-          "returned_entries_count": 3,
-          "freshness": "fresh",
-          "snapshot_source": "live",
-          "stale": false,
-          "discontinuity": false
-        }
+          [
+            "U0VFRC1QVFktMQ==",
+            "U0VFRC1QVFktMg=="
+          ]
+        ],
+        "allow_priming": true
       }
     },
     {
