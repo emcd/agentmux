@@ -18,6 +18,7 @@
 //! transcript runs.
 
 mod harness;
+mod look_poll;
 mod replay;
 #[cfg(feature = "experimental-public-send")]
 mod round_trip;
