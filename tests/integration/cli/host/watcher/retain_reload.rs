@@ -408,6 +408,10 @@ fn host_relay_watcher_reloads_when_a_byte_identical_earlier_layer_appears_and_is
 
     let (_appearance_stream, mut appearance_reader, appearance_hello) =
         relay_hello_keepalive(&state_root, "a@alpha", "socket-trust");
+    assert_eq!(
+        appearance_hello["frame"], "hello_ack",
+        "appearance hello must be acked before mutation: {appearance_hello:?}"
+    );
     fs::copy(&base_bundle, &override_bundle)
         .expect("copy base bundle into the earlier layer");
     let appearance_eviction = expect_watcher_signal(
@@ -415,21 +419,50 @@ fn host_relay_watcher_reloads_when_a_byte_identical_earlier_layer_appears_and_is
         "earlier-layer appearance reload eviction frame",
         &inscriptions_root,
     );
-    let after_appearance = poll_hello_first_frame(
-        &state_root,
-        "a@alpha",
-        "socket-trust",
-        |frame| frame["frame"] == "hello_ack",
+    assert_eq!(
+        appearance_eviction["response"]["error"]["code"],
+        "runtime_bundle_reloaded",
+        "an earlier layer appearing over identical base content must reload: \
+         {appearance_eviction:?}"
     );
-
-    let (_removal_stream, mut removal_reader, removal_hello) =
-        relay_hello_keepalive(&state_root, "a@alpha", "socket-trust");
+    assert!(
+        poll_inscription_event(
+            &inscriptions_root,
+            "relay.bundle.reloaded",
+            "alpha",
+        ),
+        "committed appearance reload not inscribed; relay inscriptions: {}",
+        fs::read_to_string(inscriptions_root.join("relay.log"))
+            .unwrap_or_default()
+    );
+    // Retain the successful post-appearance Hello as the removal
+    // keepalive: opening a second claiming Hello for the same
+    // identity can be refused as a duplicate while the poll
+    // connection above is still unregistering server-side.
+    let (_removal_stream, mut removal_reader, after_appearance) =
+        poll_hello_keepalive(
+            &state_root,
+            "a@alpha",
+            "socket-trust",
+            |frame| frame["frame"] == "hello_ack",
+        );
+    assert_eq!(
+        after_appearance["frame"], "hello_ack",
+        "retained post-appearance hello must be acked before removal: \
+         {after_appearance:?}"
+    );
     fs::remove_file(&override_bundle)
         .expect("remove the earlier-layer bundle");
     let removal_eviction = expect_watcher_signal(
         read_next_frame(&mut removal_reader),
         "earlier-layer removal reload eviction frame",
         &inscriptions_root,
+    );
+    assert_eq!(
+        removal_eviction["response"]["error"]["code"],
+        "runtime_bundle_reloaded",
+        "removing an earlier layer to reveal identical base content must reload: \
+         {removal_eviction:?}"
     );
     let after_removal = poll_hello_first_frame(
         &state_root,
@@ -444,20 +477,6 @@ fn host_relay_watcher_reloads_when_a_byte_identical_earlier_layer_appears_and_is
         .expect("wait for agentmux host relay");
     assert!(output.status.success(), "command should succeed");
 
-    assert_eq!(appearance_hello["frame"], "hello_ack");
-    assert_eq!(
-        appearance_eviction["response"]["error"]["code"],
-        "runtime_bundle_reloaded",
-        "an earlier layer appearing over identical base content must reload: \
-         {appearance_eviction:?}"
-    );
     assert_eq!(after_appearance["frame"], "hello_ack");
-    assert_eq!(removal_hello["frame"], "hello_ack");
-    assert_eq!(
-        removal_eviction["response"]["error"]["code"],
-        "runtime_bundle_reloaded",
-        "removing an earlier layer to reveal identical base content must reload: \
-         {removal_eviction:?}"
-    );
     assert_eq!(after_removal["frame"], "hello_ack");
 }
