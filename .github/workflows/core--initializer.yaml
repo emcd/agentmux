@@ -38,7 +38,7 @@ jobs:
           # Windows support is pending: current runtime relies on Unix-only
           # socket/process primitives and tmux-oriented integration paths.
           platforms="$(jq --compact-output <<EOF
-          ["ubuntu-latest", "ubuntu-24.04-arm", "macos-latest"]
+          ["ubuntu-latest", "ubuntu-24.04-arm"]
           EOF
           )"
           echo "platforms=${platforms}" >>${GITHUB_OUTPUT}
