@@ -28,18 +28,22 @@ pub(super) fn assert_bundle_watch_started(inscriptions_root: &Path) {
     );
 }
 
-/// Unwraps a watcher-driven signal, panicking with the relay inscriptions log
-/// so a starved wait reports how far the watcher actually got (event observed?
-/// unload/reload inscribed?) instead of a bare expect message.
+/// Unwraps a watcher-driven signal, panicking with the read
+/// outcome (EOF, error kind/errno, or timeout with elapsed time)
+/// plus the relay inscriptions log, so a failed wait reports
+/// both how the read ended and how far the watcher actually got
+/// (event observed? unload/reload inscribed?) instead of a bare
+/// expect message.
 pub(super) fn expect_watcher_signal<T>(
-    signal: Option<T>,
+    signal: Result<T, String>,
     what: &str,
     inscriptions_root: &Path,
 ) -> T {
-    signal.unwrap_or_else(|| {
+    signal.unwrap_or_else(|detail| {
         panic!(
-            "{what} not observed within {WATCHER_SIGNAL_WAIT_BUDGET:?}; relay inscriptions: {}",
-            fs::read_to_string(inscriptions_root.join("relay.log")).unwrap_or_default()
+            "{what} not observed: {detail}; relay inscriptions: {}",
+            fs::read_to_string(inscriptions_root.join("relay.log"))
+                .unwrap_or_default()
         )
     })
 }
