@@ -480,3 +480,85 @@ fn host_relay_watcher_reloads_when_a_byte_identical_earlier_layer_appears_and_is
     assert_eq!(after_appearance["frame"], "hello_ack");
     assert_eq!(after_removal["frame"], "hello_ack");
 }
+
+// A second claiming Hello for an identity whose first claim is
+// still held is refused with the typed claim-conflict error and
+// the connection then closes; once the first claim is dropped a
+// fresh Hello is accepted again. This pins the exact refusal
+// shape a competing throwaway claim would surface, so a test
+// that opens a second claim while holding the first fails on
+// the refusal frame itself instead of a later EOF.
+#[test]
+fn host_relay_second_claiming_hello_is_refused_while_first_is_held() {
+    let temporary = TempDir::new().expect("temporary");
+    let config_root = temporary.path().join("config");
+    let state_root = temporary.path().join("state");
+    let inscriptions_root = temporary.path().join("inscriptions");
+    fs::create_dir_all(&config_root).expect("create config root");
+    fs::create_dir_all(&state_root).expect("create state root");
+    fs::create_dir_all(&inscriptions_root).expect("create inscriptions root");
+    write_bundle_configuration_with_options(
+        &config_root,
+        "alpha",
+        Some(&["dev"]),
+        &["a"],
+        Some(true),
+    );
+    let fake_tmux = temporary.path().join("fake-tmux.sh");
+    write_fake_tmux_script(&fake_tmux);
+
+    let child = process::RelayChildGuard::new(
+        Command::new(env!("CARGO_BIN_EXE_agentmux"))
+            .args([
+                "host",
+                "relay",
+                "--configuration-directory",
+                &config_root.to_string_lossy(),
+                "--state-directory",
+                &state_root.to_string_lossy(),
+                "--inscriptions-directory",
+                &inscriptions_root.to_string_lossy(),
+            ])
+            .env("AGENTMUX_TMUX_COMMAND", &fake_tmux)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn agentmux host relay"),
+    );
+    wait_for_relay_ready(&state_root, "alpha");
+    assert_bundle_watch_started(&inscriptions_root);
+
+    let (a_stream, a_reader, a_hello) =
+        relay_hello_keepalive(&state_root, "a@alpha", "socket-trust");
+    assert_eq!(
+        a_hello["frame"], "hello_ack",
+        "first claim acked: {a_hello:?}"
+    );
+
+    let (_b_stream, mut b_reader, b_hello) =
+        relay_hello_keepalive(&state_root, "a@alpha", "socket-trust");
+    assert_eq!(
+        b_hello["response"]["error"]["code"],
+        "runtime_identity_claim_conflict",
+        "second claim must be refused as a duplicate: {b_hello:?}"
+    );
+    let closed = read_next_frame(&mut b_reader)
+        .expect_err("refused connection must close after the refusal frame");
+    assert!(closed.contains("EOF"), "detail was {closed}");
+
+    drop(a_reader);
+    drop(a_stream);
+    let after = poll_hello_first_frame(
+        &state_root,
+        "a@alpha",
+        "socket-trust",
+        |frame| frame["frame"] == "hello_ack",
+    );
+    assert_eq!(after["frame"], "hello_ack");
+
+    shutdown_relay_if_present(&state_root, "alpha");
+    let output = child
+        .wait_with_output(process::HARNESS_CHILD_WAIT_DEFAULT)
+        .expect("wait for agentmux host relay");
+    assert!(output.status.success(), "command should succeed");
+}

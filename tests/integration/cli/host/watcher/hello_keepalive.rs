@@ -100,14 +100,21 @@ pub(super) fn read_next_frame(
     }
 }
 
-/// Repeatedly opens Hello connections until `accept` matches,
-/// RETAINING the successful connection (stream, reader, frame)
-/// for later eviction observation. Dropping the successful
-/// claim and immediately opening another Hello for the same
-/// identity races the server's asynchronous unregister: the
-/// second Hello can be refused as a duplicate while the first
-/// claim is still tearing down. Retaining the accepted
-/// connection eliminates that competing claim entirely.
+/// Opens Hello connections until `accept` matches, RETAINING
+/// the successful connection (stream, reader, frame) for later
+/// eviction observation. Dropping the successful claim and
+/// immediately opening another Hello for the same identity
+/// races the server's asynchronous unregister: the second
+/// Hello can be refused as a duplicate while the first claim
+/// is still tearing down. Retaining the accepted connection
+/// eliminates that competing claim entirely.
+///
+/// Retry policy is narrow: only transport failures before any
+/// frame arrives (connect/write/read errors while the server
+/// transitions connections) retry until the deadline. Any
+/// received first frame that `accept` rejects — including a
+/// `runtime_identity_claim_conflict` refusal — surfaces
+/// immediately with the frame verbatim, as do decode failures.
 pub(super) fn poll_hello_keepalive(
     state_root: &Path,
     principal_id: &str,
@@ -116,25 +123,29 @@ pub(super) fn poll_hello_keepalive(
 ) -> (UnixStream, BufReader<UnixStream>, Value) {
     let deadline = Instant::now() + WATCHER_SIGNAL_WAIT_BUDGET;
     loop {
-        let last_detail = match hello_keepalive_attempt(
-            state_root,
-            principal_id,
-            identity_token,
-        ) {
+        match hello_keepalive_attempt(state_root, principal_id, identity_token)
+        {
             Ok(triple) => {
                 if accept(&triple.2) {
                     return triple;
                 }
-                format!("non-accepted first frame: {}", triple.2)
+                panic!(
+                    "poll hello keepalive unexpected first frame: {}",
+                    triple.2
+                );
             },
-            Err(detail) => detail,
-        };
-        if Instant::now() >= deadline {
-            panic!(
-                "poll hello keepalive never accepted within {:?}; \
-                 last attempt: {last_detail}",
-                WATCHER_SIGNAL_WAIT_BUDGET
-            );
+            Err(detail) => {
+                if detail.starts_with("decode relay frame") {
+                    panic!("poll hello keepalive decode failure: {detail}");
+                }
+                if Instant::now() >= deadline {
+                    panic!(
+                        "poll hello keepalive never accepted within {:?}; \
+                         last attempt: {detail}",
+                        WATCHER_SIGNAL_WAIT_BUDGET
+                    );
+                }
+            },
         }
         thread::sleep(Duration::from_millis(50));
     }
