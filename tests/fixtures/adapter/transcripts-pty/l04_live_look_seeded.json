@@ -2,13 +2,13 @@
   "requirement": "Relay reads adapter output through a poll look RPC",
   "capability": "adapter-look-poll",
   "limit": null,
-  "description": "Live pty look: the seed script prints markers (SEED-PTY-1/2) and parks in an interactive shell, so the first poll returns a fresh live snapshot with the markers and the shell prompt.",
+  "description": "Live pty look: the echo seed prints its markers and a ready line synchronously, then parks in cat with tty echo disabled, so the first poll returns a fresh live snapshot whose entries are fixture output only \u2014 no shell-prompt rendering race.",
   "spawn": {
     "args": [
       "--target",
       "seat-1",
       "--initial-command",
-      "tests/fixtures/adapter/panes/seed-pty.sh",
+      "tests/fixtures/adapter/panes/seed-pty-echo.sh",
       "--directory",
       "."
     ],
@@ -85,7 +85,7 @@
             {
               "kind": "text",
               "seq": 3,
-              "text_b64": "JA==",
+              "text_b64": "U0VFRC1QVFktUkVBRFk=",
               "truncated": false
             }
           ],
