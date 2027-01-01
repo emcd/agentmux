@@ -72,6 +72,12 @@ jobs:
 
   test:
     needs: [initialize, lint]
+    # Explicit bound so a hung job fails in half an hour rather than
+    # consuming GitHub's 360-minute default. Observed on this workflow:
+    # a macOS job ran six hours and was then cancelled with no verdict
+    # and no retrievable log. The healthy jobs finish in about five
+    # minutes, so thirty is generous while still failing fast.
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -120,4 +126,22 @@ jobs:
       - name: Test
         env:
           RUST_BACKTRACE: '1'
+        # JUnit output is configured in .auxiliary/configuration/nextest.toml
+        # (profile.default.junit) and lands at target/nextest/junit.xml, so a
+        # failed or cancelled job still leaves a machine-readable record of
+        # which tests ran and how they ended. The artifact step below uploads
+        # it on every outcome, because a job whose log is unavailable is
+        # otherwise undiagnosable.
         run: cargo nextest run --release --locked --config-file .auxiliary/configuration/nextest.toml ${{ matrix.id == 'pty-feature' && '--features pty' || '' }}
+
+      - name: Upload Test Results
+        # Runs on failure and cancellation too: a hung or killed job is exactly
+        # the case where its own log may be missing, so the artifact is the
+        # only durable evidence of what happened.
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: nextest-junit-${{ matrix.platform }}-${{ matrix.id || 'default' }}
+          path: target/nextest/default/junit.xml
+          if-no-files-found: warn
+          retention-days: 30

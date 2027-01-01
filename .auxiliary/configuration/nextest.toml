@@ -18,3 +18,14 @@
 # intended and not intended to be flagged, add it as a per-test override
 # rather than raising the global threshold.
 slow-timeout = "10s"
+
+# JUnit XML report, written on every run into the (gitignored) target tree.
+# nextest resolves this relative to its own store directory, so a bare
+# "junit.xml" lands at target/nextest/<profile>/junit.xml -- with the default
+# profile that is target/nextest/default/junit.xml, which is exactly the path
+# the QA workflow uploads. CI uploads it on every outcome including failure and
+# cancellation, so a job whose own log cannot be retrieved still leaves a
+# machine-readable record of which tests ran and how they ended.
+[profile.default.junit]
+path = "junit.xml"
+store-failure-output = true
