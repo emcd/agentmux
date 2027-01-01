@@ -1,0 +1,29 @@
+# SCRATCH: does an if:always() artifact upload survive a job-level TIMEOUT?
+# Used to answer a question in the rust-project-common proposal
+# add-junit-artifacts-and-job-timeouts. Not for merge.
+name: timeout-probe
+on:
+  workflow_dispatch: {}
+jobs:
+  sleeper:
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - name: Write a file that should be uploaded
+        run: |
+          mkdir -p probe
+          echo "written before the hang" > probe/marker.txt
+          echo "junit-ish content" > probe/junit.xml
+          ls -la probe
+      - name: Hang past the timeout
+        run: |
+          echo "sleeping 300s with a 60s job timeout"
+          sleep 300
+      - name: "Upload probe artifact (if: always)"
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: timeout-probe-artifact
+          path: probe/
+          if-no-files-found: warn
+          retention-days: 1
