@@ -3,7 +3,8 @@
 # add-junit-artifacts-and-job-timeouts. Not for merge.
 name: timeout-probe
 on:
-  workflow_dispatch: {}
+  push:
+    branches: ["scratch-timeout-artifact-test"]
 jobs:
   sleeper:
     runs-on: ubuntu-latest
